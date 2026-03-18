@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- List view -->
+    <record id="view_queue_button_action_method_list" model="ir.ui.view">
+        <field name="name">queue.button.action.method.list</field>
+        <field name="model">queue.button.action.method</field>
+        <field name="arch" type="xml">
+            <list string="Queued Method Rules">
+                <field name="model_id"/>
+                <field name="model_name" optional="hide"/>
+                <field name="method_name"/>
+                <field name="description"/>
+                <field name="active" widget="boolean_toggle"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- Form view -->
+    <record id="view_queue_button_action_method_form" model="ir.ui.view">
+        <field name="name">queue.button.action.method.form</field>
+        <field name="model">queue.button.action.method</field>
+        <field name="arch" type="xml">
+            <form string="Queued Method Rule">
+                <sheet>
+                    <div class="oe_title">
+                        <label for="model_id"/>
+                        <h1><field name="model_id"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="model_name" readonly="1"/>
+                            <field name="method_id"
+                                   domain="[('model_id', '=', model_id)]"
+                                   options="{'no_create': True, 'no_open': True}"
+                                   invisible="not model_id"/>
+                            <field name="method_name" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="active"/>
+                            <field name="description"/>
+                        </group>
+                    </group>
+                    <div class="o_row mt-2">
+                        <button name="action_load_methods"
+                                type="object"
+                                string="Load Methods"
+                                class="btn btn-secondary"
+                                invisible="not model_id"/>
+                    </div>
+                    <div class="alert alert-info mt-3" role="alert">
+                        <ol class="mb-0">
+                            <li>Select a <strong>Model</strong> and save the record.</li>
+                            <li>Click <strong>Load Methods</strong>.</li>
+                            <li>Pick a method from the <strong>Method</strong> dropdown and save.</li>
+                        </ol>
+                    </div>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Action -->
+    <record id="action_queue_button_action_method" model="ir.actions.act_window">
+        <field name="name">Queued Method Rules</field>
+        <field name="res_model">queue.button.action.method</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Configure your first queued method rule
+            </p>
+            <p>
+                Select a model, load its methods, then pick the method that
+                should run in the background.
+            </p>
+        </field>
+    </record>
+
+</odoo>

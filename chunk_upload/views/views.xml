@@ -1,0 +1,60 @@
+<odoo>
+  <data>
+    <!-- explicit list view definition -->
+<!--
+    <record model="ir.ui.view" id="chunk_upload.list">
+      <field name="name">chunk_upload list</field>
+      <field name="model">chunk_upload.chunk_upload</field>
+      <field name="arch" type="xml">
+        <list>
+          <field name="name"/>
+          <field name="value"/>
+          <field name="value2"/>
+        </list>
+      </field>
+    </record>
+-->
+
+    <!-- actions opening views on models -->
+<!--
+    <record model="ir.actions.act_window" id="chunk_upload.action_window">
+      <field name="name">chunk_upload window</field>
+      <field name="res_model">chunk_upload.chunk_upload</field>
+      <field name="view_mode">list,form</field>
+    </record>
+-->
+
+    <!-- server action to the one above -->
+<!--
+    <record model="ir.actions.server" id="chunk_upload.action_server">
+      <field name="name">chunk_upload server</field>
+      <field name="model_id" ref="model_chunk_upload_chunk_upload"/>
+      <field name="state">code</field>
+      <field name="code">
+        action = {
+          "type": "ir.actions.act_window",
+          "view_mode": "list,form",
+          "res_model": model._name,
+        }
+      </field>
+    </record>
+-->
+
+    <!-- Top menu item -->
+<!--
+    <menuitem name="chunk_upload" id="chunk_upload.menu_root"/>
+-->
+    <!-- menu categories -->
+<!--
+    <menuitem name="Menu 1" id="chunk_upload.menu_1" parent="chunk_upload.menu_root"/>
+    <menuitem name="Menu 2" id="chunk_upload.menu_2" parent="chunk_upload.menu_root"/>
+-->
+    <!-- actions -->
+<!--
+    <menuitem name="List" id="chunk_upload.menu_1_list" parent="chunk_upload.menu_1"
+              action="chunk_upload.action_window"/>
+    <menuitem name="Server to list" id="chunk_upload" parent="chunk_upload.menu_2"
+              action="chunk_upload.action_server"/>
+-->
+  </data>
+</odoo>

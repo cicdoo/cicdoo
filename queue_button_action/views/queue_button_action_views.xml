@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- List view -->
+    <record id="view_queue_button_action_list" model="ir.ui.view">
+        <field name="name">queue.button.action.list</field>
+        <field name="model">queue.button.action</field>
+        <field name="arch" type="xml">
+            <list string="Action Queue"
+                  decoration-success="state == 'done'"
+                  decoration-danger="state == 'failed'"
+                  decoration-warning="state == 'running'"
+                  decoration-muted="state == 'pending'">
+                <field name="create_date" string="Queued At"/>
+                <field name="user_id"/>
+                <field name="model_name"/>
+                <field name="method_name"/>
+                <field name="record_ids_display" string="Record IDs"/>
+                <field name="state" widget="badge"
+                       decoration-success="state == 'done'"
+                       decoration-danger="state == 'failed'"
+                       decoration-warning="state == 'running'"
+                       decoration-info="state == 'pending'"/>
+            </list>
+        </field>
+    </record>
+
+    <!-- Form view -->
+    <record id="view_queue_button_action_form" model="ir.ui.view">
+        <field name="name">queue.button.action.form</field>
+        <field name="model">queue.button.action</field>
+        <field name="arch" type="xml">
+            <form string="Queued Action" create="false">
+                <header>
+                    <field name="state" widget="statusbar"
+                           statusbar_visible="pending,running,done,failed"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group string="Action">
+                            <field name="model_name" readonly="1"/>
+                            <field name="method_name" readonly="1"/>
+                            <field name="record_ids_display" string="Record IDs" readonly="1"/>
+                        </group>
+                        <group string="Request">
+                            <field name="user_id" readonly="1"/>
+                            <field name="create_date" string="Queued At" readonly="1"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Arguments" name="args">
+                            <group>
+                                <field name="args_json" string="Args (JSON)"
+                                       widget="code" readonly="1"/>
+                                <field name="kwargs_json" string="Kwargs (JSON)"
+                                       widget="code" readonly="1"/>
+                            </group>
+                        </page>
+                        <page string="Error Details" name="error"
+                              invisible="state != 'failed'">
+                            <field name="error_message" readonly="1" widget="text"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <!-- Search view -->
+    <record id="view_queue_button_action_search" model="ir.ui.view">
+        <field name="name">queue.button.action.search</field>
+        <field name="model">queue.button.action</field>
+        <field name="arch" type="xml">
+            <search string="Action Queue">
+                <field name="model_name"/>
+                <field name="method_name"/>
+                <field name="user_id"/>
+                <filter name="pending" string="Pending" domain="[('state','=','pending')]"/>
+                <filter name="running" string="Running" domain="[('state','=','running')]"/>
+                <filter name="done" string="Done" domain="[('state','=','done')]"/>
+                <filter name="failed" string="Failed" domain="[('state','=','failed')]"/>
+                <separator/>
+                <filter name="my_actions" string="My Actions"
+                        domain="[('user_id','=',uid)]"/>
+                <group>
+                    <filter name="group_state" string="State"
+                            domain="[]" context="{'group_by': 'state'}"/>
+                    <filter name="group_model" string="Model"
+                            domain="[]" context="{'group_by': 'model_name'}"/>
+                    <filter name="group_user" string="User"
+                            domain="[]" context="{'group_by': 'user_id'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <!-- Action -->
+    <record id="action_queue_button_action" model="ir.actions.act_window">
+        <field name="name">Action Queue</field>
+        <field name="res_model">queue.button.action</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="view_queue_button_action_search"/>
+        <field name="context">{'search_default_my_actions': 1}</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                No queued actions yet
+            </p>
+            <p>
+                Queued actions will appear here after a button configured with a
+                queued method rule is clicked.
+            </p>
+        </field>
+    </record>
+
+</odoo>

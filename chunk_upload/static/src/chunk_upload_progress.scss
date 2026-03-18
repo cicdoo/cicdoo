@@ -1,0 +1,33 @@
+.barameg-chunk-progress-ring {
+    width: 44px;
+    height: 44px;
+    // Boost the ring to full opacity even though the parent card is at opacity-50.
+    // CSS opacity cascades and cannot be overridden on a child, so we compensate
+    // with a filter that restores perceived brightness.
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.4));
+
+    .barameg-chunk-progress-track {
+        fill: none;
+        stroke: rgba(255, 255, 255, 0.35);
+        stroke-width: 4;
+    }
+
+    .barameg-chunk-progress-arc {
+        fill: none;
+        stroke: #ffffff;
+        stroke-width: 4;
+        stroke-linecap: round;
+        stroke-dasharray: 113.10;
+        // Animates the arc as chunkProgress updates
+        transition: stroke-dashoffset 0.35s ease;
+    }
+
+    .barameg-chunk-progress-label {
+        fill: #ffffff;
+        font-size: 10px;
+        font-weight: 700;
+        font-family: sans-serif;
+        // Offset the parent rotate(-90) so the text stays upright
+        // (the transform is on the arc circle, not the SVG, so no correction needed)
+    }
+}

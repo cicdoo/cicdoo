@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="ir_cron_cleanup_stale_chunk_sessions" model="ir.cron">
+        <field name="name">Chunk Upload: Clean Up Stale Sessions</field>
+        <field name="model_id" ref="model_chunk_upload_session"/>
+        <field name="state">code</field>
+        <field name="code">model._cleanup_stale_sessions()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+        <field name="active">True</field>
+    </record>
+</odoo>
