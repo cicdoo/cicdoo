@@ -19,7 +19,7 @@ class QueueButtonAction(models.Model):
 
     # ── Call parameters ──────────────────────────────────────────────────────
     model_name = fields.Char(string='Model', required=True, readonly=True)
-    method_name = fields.Char(string='Method', required=True, readonly=True)
+    action_name = fields.Char(string='Action', required=True, readonly=True)
     args_json = fields.Text(
         string='Args (JSON)',
         readonly=True,
@@ -85,7 +85,6 @@ class QueueButtonAction(models.Model):
     # ── Execution ────────────────────────────────────────────────────────────
     def _execute_item(self):
         self.ensure_one()
-        # Mark as running immediately so the next cron pass skips it.
         self.sudo().write({'state': 'running'})
         self.env.cr.commit()  # noqa: WPS420 – intentional mid-method commit
 
@@ -95,9 +94,7 @@ class QueueButtonAction(models.Model):
             self._notify_success()
         except Exception:
             err = traceback.format_exc()
-            _logger.error(
-                'Queue button action %s failed:\n%s', self.id, err
-            )
+            _logger.error('Queue button action %s failed:\n%s', self.id, err)
             self.sudo().write({'state': 'failed', 'error_message': err})
             self._notify_failure(err)
 
@@ -106,7 +103,7 @@ class QueueButtonAction(models.Model):
         args = json.loads(self.args_json) if self.args_json else []
         kwargs = json.loads(self.kwargs_json) if self.kwargs_json else {}
         env = self.env(user=self.user_id.id)
-        call_kw(env[self.model_name], self.method_name, args, kwargs)
+        call_kw(env[self.model_name], self.action_name, args, kwargs)
 
     # ── Notifications ─────────────────────────────────────────────────────────
     def _notify_success(self):
@@ -114,8 +111,8 @@ class QueueButtonAction(models.Model):
             notification_type='success',
             title=_('Action Completed'),
             message=_(
-                'The background action "%(method)s" on %(model)s has finished successfully.',
-                method=self.method_name,
+                'The background action "%(action)s" on %(model)s has finished successfully.',
+                action=self.action_name,
                 model=self.model_name,
             ),
         )
@@ -126,8 +123,9 @@ class QueueButtonAction(models.Model):
             notification_type='danger',
             title=_('Action Failed'),
             message=_(
-                'The background action "%(method)s" on %(model)s has failed. Check the queue log for details.',
-                method=self.method_name,
+                'The background action "%(action)s" on %(model)s has failed. '
+                'Check the queue log for details.',
+                action=self.action_name,
                 model=self.model_name,
             ),
         )
@@ -153,7 +151,7 @@ class QueueButtonAction(models.Model):
 
     def _send_email(self, success=True):
         template = self.env.ref(
-            'queue_button_action.email_template_action_result',
+            'button_action_queue.email_template_action_result',
             raise_if_not_found=False,
         )
         if not template:

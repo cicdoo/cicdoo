@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- ── button.action.queue (configuration) ──────────────────────────── -->
+
+    <record id="view_button_action_queue_list" model="ir.ui.view">
+        <field name="name">button.action.queue.list</field>
+        <field name="model">button.action.queue</field>
+        <field name="arch" type="xml">
+            <list string="Button Action Queue Rules">
+                <field name="model_id"/>
+                <field name="model_name" optional="hide"/>
+                <field name="action_id"/>
+                <field name="action_name"/>
+                <field name="active" widget="boolean_toggle"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_button_action_queue_form" model="ir.ui.view">
+        <field name="name">button.action.queue.form</field>
+        <field name="model">button.action.queue</field>
+        <field name="arch" type="xml">
+            <form string="Button Action Queue Rule">
+                <sheet>
+                    <div class="oe_title">
+                        <label for="model_id"/>
+                        <h1><field name="model_id"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="model_name" readonly="1"/>
+                            <field name="action_id"
+                                   domain="[('model_id', '=', model_id)]"
+                                   context="{'default_model_id': model_id}"/>
+                            <field name="action_name" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="active"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_button_action_queue" model="ir.actions.act_window">
+        <field name="name">Queue Rules</field>
+        <field name="res_model">button.action.queue</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Configure your first button action queue rule
+            </p>
+            <p>
+                Select a model — available actions are loaded automatically.
+                Then pick the action that should run in the background.
+            </p>
+        </field>
+    </record>
+
+    <!-- ── queue.button.action (execution log) ──────────────────────────── -->
+
+    <record id="view_queue_button_action_list" model="ir.ui.view">
+        <field name="name">queue.button.action.list</field>
+        <field name="model">queue.button.action</field>
+        <field name="arch" type="xml">
+            <list string="Action Queue Log" decoration-danger="state == 'failed'"
+                  decoration-success="state == 'done'"
+                  decoration-muted="state == 'running'">
+                <field name="create_date" string="Queued At"/>
+                <field name="model_name"/>
+                <field name="action_name"/>
+                <field name="record_ids_display" string="Record IDs"/>
+                <field name="user_id"/>
+                <field name="state"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_queue_button_action_form" model="ir.ui.view">
+        <field name="name">queue.button.action.form</field>
+        <field name="model">queue.button.action</field>
+        <field name="arch" type="xml">
+            <form string="Queued Action">
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="model_name"/>
+                            <field name="action_name"/>
+                            <field name="record_ids_display"/>
+                            <field name="user_id"/>
+                            <field name="state"/>
+                            <field name="create_date" string="Queued At"/>
+                        </group>
+                    </group>
+                    <group string="Arguments" invisible="not args_json">
+                        <field name="args_json" nolabel="1" readonly="1"/>
+                        <field name="kwargs_json" nolabel="1" readonly="1"/>
+                    </group>
+                    <group string="Error Details" invisible="not error_message">
+                        <field name="error_message" nolabel="1" readonly="1"/>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_queue_button_action_log" model="ir.actions.act_window">
+        <field name="name">Action Queue Log</field>
+        <field name="res_model">queue.button.action</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                No queued actions yet
+            </p>
+            <p>
+                Queued actions will appear here once users trigger configured buttons.
+            </p>
+        </field>
+    </record>
+
+</odoo>

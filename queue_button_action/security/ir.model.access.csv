@@ -1,6 +1,0 @@
-id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
-access_queue_available_method_user,queue.available.method user,queue_button_action.model_queue_available_method,base.group_user,1,1,1,1
-access_queue_button_action_method_user,queue.button.action.method user,queue_button_action.model_queue_button_action_method,base.group_user,1,0,0,0
-access_queue_button_action_method_manager,queue.button.action.method manager,queue_button_action.model_queue_button_action_method,base.group_system,1,1,1,1
-access_queue_button_action_user,queue.button.action user,queue_button_action.model_queue_button_action,base.group_user,1,0,1,0
-access_queue_button_action_manager,queue.button.action manager,queue_button_action.model_queue_button_action,base.group_system,1,1,1,1

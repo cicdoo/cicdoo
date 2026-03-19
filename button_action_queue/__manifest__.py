@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 {
-    'name': "Queue Button Action",
+    'name': "Button Action Queue",
     'summary': "Queue button actions for background processing with user notification",
     'description': """
 Allows specific model methods triggered via button clicks to be queued and
 processed in the background by a scheduled action.
 
 Features:
-- Configure which (model, method) pairs should be queued
+- Configure which (model, action) pairs should be queued
+- Populates available model actions automatically via dir(model) on model change
 - Overrides /web/dataset/call_button to intercept configured methods
 - Scheduled action processes the queue automatically
 - Notifies users via UI (bus) notification and email when done or failed
@@ -22,8 +23,7 @@ Features:
         'security/ir.model.access.csv',
         'data/ir_cron_data.xml',
         'data/mail_template_data.xml',
-        'views/queue_button_action_method_views.xml',
-        'views/queue_button_action_views.xml',
+        'views/button_action_queue_views.xml',
         'views/menu_views.xml',
     ],
     'installable': True,

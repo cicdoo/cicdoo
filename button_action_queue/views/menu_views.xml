@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <menuitem
+        id="menu_button_action_queue_root"
+        name="Action Queue"
+        parent="base.menu_administration"
+        sequence="100"/>
+
+    <menuitem
+        id="menu_button_action_queue_rules"
+        name="Queue Rules"
+        parent="menu_button_action_queue_root"
+        action="action_button_action_queue"
+        sequence="10"/>
+
+    <menuitem
+        id="menu_button_action_queue_log"
+        name="Action Queue Log"
+        parent="menu_button_action_queue_root"
+        action="action_queue_button_action_log"
+        sequence="20"/>
+
+</odoo>

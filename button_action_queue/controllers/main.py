@@ -21,14 +21,14 @@ class DataSetQueued(DataSet):
 
         If no: fall through to the standard synchronous execution.
         """
-        Method = request.env['queue.button.action.method']
-        if Method.is_queued(model, method):
+        Config = request.env['button.action.queue']
+        if Config.is_queued(model, method):
             args_json = json.dumps(args)
             Queue = request.env['queue.button.action'].sudo()
 
             existing = Queue.search([
                 ('model_name', '=', model),
-                ('method_name', '=', method),
+                ('action_name', '=', method),
                 ('args_json', '=', args_json),
                 ('state', 'in', ('pending', 'running')),
             ], limit=1)
@@ -55,7 +55,7 @@ class DataSetQueued(DataSet):
 
             queue_item = Queue.create({
                 'model_name': model,
-                'method_name': method,
+                'action_name': method,
                 'args_json': args_json,
                 'kwargs_json': json.dumps(kwargs),
                 'user_id': request.env.uid,

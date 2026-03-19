@@ -2,10 +2,10 @@
 <odoo>
     <data noupdate="1">
         <record id="email_template_action_result" model="mail.template">
-            <field name="name">Queue Button Action: Result Notification</field>
-            <field name="model_id" ref="queue_button_action.model_queue_button_action"/>
+            <field name="name">Button Action Queue: Result Notification</field>
+            <field name="model_id" ref="button_action_queue.model_queue_button_action"/>
             <field name="subject">
-                {{ 'Background Action Completed' if ctx.get('success') else 'Background Action Failed' }}: {{ object.method_name }}
+                {{ 'Background Action Completed' if ctx.get('success') else 'Background Action Failed' }}: {{ object.action_name }}
             </field>
             <field name="email_to">{{ object.user_id.email }}</field>
             <field name="body_html"><![CDATA[
@@ -31,8 +31,8 @@
             <td style="padding: 8px 12px; border: 1px solid #dee2e6;">{{ object.model_name }}</td>
         </tr>
         <tr>
-            <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold;">Method</td>
-            <td style="padding: 8px 12px; border: 1px solid #dee2e6;">{{ object.method_name }}</td>
+            <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold;">Action</td>
+            <td style="padding: 8px 12px; border: 1px solid #dee2e6;">{{ object.action_name }}</td>
         </tr>
         <tr style="background: #f8f9fa;">
             <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold;">Record IDs</td>
@@ -58,7 +58,7 @@
         {% endif %}
     </table>
     <p style="color: #6c757d; font-size: 12px;">
-        This notification was sent automatically by Odoo Queue Button Action module.
+        This notification was sent automatically by Odoo Button Action Queue module.
     </p>
 </div>
             ]]></field>
