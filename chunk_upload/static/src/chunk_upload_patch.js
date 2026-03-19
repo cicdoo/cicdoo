@@ -163,25 +163,38 @@ patch(AttachmentUploadService.prototype, {
                 form.append("chunk_index", String(i));
                 form.append("ufile", chunk, file.name);
 
-                const resp = await fetch("/chunk_upload/upload", {
-                    method: "POST",
-                    body: form,
+                const bytesBeforeChunk = i * chunkSize;
+                const result = await new Promise((resolve, reject) => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open("POST", "/chunk_upload/upload");
+                    xhr.upload.onprogress = (ev) => {
+                        if (!ev.lengthComputable) return;
+                        const uploaded = bytesBeforeChunk + ev.loaded;
+                        placeholderAttachment.chunkProgress = Math.min(
+                            99,
+                            Math.round((uploaded / file.size) * 100)
+                        );
+                    };
+                    xhr.onload = () => {
+                        if (xhr.status < 200 || xhr.status >= 300) {
+                            reject(new Error(
+                                _t("Chunk %(index)s upload failed (HTTP %(status)s)", {
+                                    index: i,
+                                    status: xhr.status,
+                                })
+                            ));
+                        } else {
+                            resolve(JSON.parse(xhr.responseText));
+                        }
+                    };
+                    xhr.onerror = () => reject(new Error(_t("Network error during chunk upload")));
+                    xhr.send(form);
                 });
-                if (!resp.ok) {
-                    throw new Error(
-                        _t("Chunk %(index)s upload failed (HTTP %(status)s)", {
-                            index: i,
-                            status: resp.status,
-                        })
-                    );
-                }
-                const result = await resp.json();
                 if (result.error) {
                     throw new Error(result.error);
                 }
 
-                // Update progress percentage (1–100) on the reactive store record
-                // so the template's progress ring re-renders.
+                // Snap to the exact completed-chunk percentage after each chunk finishes.
                 placeholderAttachment.chunkProgress = Math.round(((i + 1) / totalChunks) * 100);
             }
 
