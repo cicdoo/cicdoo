@@ -9,7 +9,7 @@ _logger = logging.getLogger(__name__)
 
 class ChunkUploadController(http.Controller):
 
-    @http.route('/chunk_upload/init', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/init', methods=['POST'], type='json', auth='public')
     def init_session(self, filename, total_chunks, **kwargs):
         """Initialize a chunked upload session.
 
@@ -79,7 +79,7 @@ class ChunkUploadController(http.Controller):
             'total': session.total_chunks,
         })
 
-    @http.route('/chunk_upload/finalize', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/finalize', methods=['POST'], type='json', auth='public')
     def finalize_upload(
         self,
         session_token,
@@ -144,15 +144,15 @@ class ChunkUploadController(http.Controller):
         session.sudo().write({'state': 'complete'})
         session.chunk_ids.unlink()
 
+        data = Store(attachment, extra_fields=['access_token']).get_result()
+
         return {
-            'store_data': Store().add(
-                attachment,
-                extra_fields=request.env['ir.attachment']._get_store_ownership_fields(),
-            ).get_result(),
+            'data': data,
+            'store_data': data,
             'attachment_id': attachment.id,
         }
 
-    @http.route('/chunk_upload/abort', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/abort', methods=['POST'], type='json', auth='public')
     def abort_upload(self, session_token, **kwargs):
         """Cancel a chunked upload session and clean up stored chunks.
 

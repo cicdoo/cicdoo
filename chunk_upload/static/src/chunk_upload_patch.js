@@ -28,7 +28,7 @@ function getChunkSize() {
 // ---------------------------------------------------------------------------
 patch(FileUploader.prototype, {
     async onFileChange(ev) {
-        const files = [...ev.target.files].filter((file) => this.validFileType(file));
+        const files = [...ev.target.files];
         if (!files.length) {
             return;
         }
@@ -122,7 +122,7 @@ patch(AttachmentUploadService.prototype, {
             res_model: thread?.model,
             data: new FormData(),   // FormData.get() returns null for absent keys
         };
-        const placeholderAttachment = this.store["ir.attachment"].insert(
+        const placeholderAttachment = this.store.Attachment.insert(
             this._makeAttachmentData(fakeUpload, tmpId, composer ? undefined : thread, tmpURL)
         );
         if (composer) {
@@ -216,7 +216,13 @@ patch(AttachmentUploadService.prototype, {
             // 4. Hand off to the standard post-load handler so the store,
             //    composer attachment list, and deferred update identically
             //    to a normal upload.
-            this._processLoaded(thread, composer, { data: finalizeResult }, tmpId, def);
+            this._processLoaded(
+                thread,
+                composer,
+                { data: finalizeResult.store_data || finalizeResult.data || finalizeResult },
+                tmpId,
+                def
+            );
 
         } catch (e) {
             this.notificationService.add(

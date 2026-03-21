@@ -1,62 +1,40 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
     <t t-inherit="mail.AttachmentList" t-inherit-mode="extension">
-
-        <!--
-            1. Relax the opacity on chunked uploads so the progress ring is visible.
-               Normal uploads keep opacity-25; chunked uploads get opacity-50.
-        -->
-        <xpath expr="//div[@t-foreach='props.attachments']" position="attributes">
-            <attribute name="t-att-class">{
-                'o-inMessage': env.inMessage,
-                'o-inChatter': env.inChatter,
-                'o-isImage': attachment.isImage,
-                'o-isUploading': attachment.uploading,
-                'opacity-25': attachment.uploading and !attachment.isChunkedUpload,
-                'opacity-50': attachment.uploading and attachment.isChunkedUpload,
-                'o-viewable': attachment.isViewable,
-            }</attribute>
-        </xpath>
-
-        <!--
-            2. Replace the generic spinner with a circular SVG progress ring
-               when this is a chunked upload. Normal uploads keep the spinner.
-        -->
-        <xpath expr="//div[@title='Uploading']" position="replace">
-            <div t-if="attachment.uploading"
-                 class="position-absolute top-0 bottom-0 start-0 end-0 d-flex align-items-center justify-content-center"
-                 title="Uploading">
+        <!-- Image attachment upload overlay -->
+        <xpath expr="//div[@t-foreach='images']//div[@t-if='attachment.uploading' and @title='Uploading']" position="replace">
+            <div t-if="attachment.uploading" class="position-absolute top-0 bottom-0 start-0 end-0 d-flex align-items-center justify-content-center" title="Uploading">
                 <t t-if="attachment.isChunkedUpload">
-                    <!--
-                        Circular progress ring.
-                        r=18  →  circumference = 2π×18 ≈ 113.10
-                        stroke-dashoffset drives the visible arc length.
-                    -->
-                    <svg class="barameg-chunk-progress-ring"
-                         viewBox="0 0 44 44"
-                         xmlns="http://www.w3.org/2000/svg">
-                        <!-- background track -->
-                        <circle class="barameg-chunk-progress-track"
-                                cx="22" cy="22" r="18"/>
-                        <!-- animated arc, rotated so it starts at 12 o'clock -->
-                        <circle class="barameg-chunk-progress-arc"
-                                cx="22" cy="22" r="18"
-                                transform="rotate(-90 22 22)"
-                                t-attf-style="stroke-dashoffset: {{ (113.10 * (1 - attachment.chunkProgress / 100)).toFixed(2) }}"/>
-                        <!-- percentage label -->
-                        <text class="barameg-chunk-progress-label"
-                              x="22" y="22"
-                              text-anchor="middle"
-                              dominant-baseline="central">
+                    <svg class="barameg-chunk-progress-ring" viewBox="0 0 44 44" xmlns="http://www.w3.org/2000/svg">
+                        <circle class="barameg-chunk-progress-track" cx="22" cy="22" r="18"/>
+                        <circle class="barameg-chunk-progress-arc" cx="22" cy="22" r="18" transform="rotate(-90 22 22)" t-attf-style="stroke-dashoffset: {{ (113.10 * (1 - attachment.chunkProgress / 100)).toFixed(2) }}"/>
+                        <text class="barameg-chunk-progress-label" x="22" y="22" text-anchor="middle" dominant-baseline="central">
                             <t t-out="attachment.chunkProgress + '%'"/>
                         </text>
                     </svg>
                 </t>
                 <t t-else="">
-                    <i class="fa fa-circle-o-notch fa-spin"/>
+                    <i class="fa fa-spin fa-spinner"/>
                 </t>
             </div>
         </xpath>
 
+        <!-- Card attachment upload overlay -->
+        <xpath expr="//div[@t-foreach='cards']//div[@t-if='attachment.uploading' and @title='Uploading']" position="replace">
+            <div t-if="attachment.uploading" class="d-flex justify-content-center align-items-center w-100 h-100" title="Uploading">
+                <t t-if="attachment.isChunkedUpload">
+                    <svg class="barameg-chunk-progress-ring" viewBox="0 0 44 44" xmlns="http://www.w3.org/2000/svg">
+                        <circle class="barameg-chunk-progress-track" cx="22" cy="22" r="18"/>
+                        <circle class="barameg-chunk-progress-arc" cx="22" cy="22" r="18" transform="rotate(-90 22 22)" t-attf-style="stroke-dashoffset: {{ (113.10 * (1 - attachment.chunkProgress / 100)).toFixed(2) }}"/>
+                        <text class="barameg-chunk-progress-label" x="22" y="22" text-anchor="middle" dominant-baseline="central">
+                            <t t-out="attachment.chunkProgress + '%'"/>
+                        </text>
+                    </svg>
+                </t>
+                <t t-else="">
+                    <i class="fa fa-spin fa-spinner"/>
+                </t>
+            </div>
+        </xpath>
     </t>
 </templates>
