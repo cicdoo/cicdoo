@@ -60,6 +60,7 @@ class DataSetQueued(DataSet):
                 'kwargs_json': json.dumps(kwargs),
                 'user_id': request.env.uid,
             })
+            queue_item.action_process_async()
             _logger.info(
                 'Queued button action: %s.%s (queue id=%s, user=%s)',
                 model, method, queue_item.id, request.env.uid,

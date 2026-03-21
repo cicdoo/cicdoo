@@ -1,12 +1,29 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
+import threading
 import traceback
 
+import odoo
 from odoo import api, fields, models, _
-from odoo.service.model import call_kw
+from odoo.api import call_kw
 
 _logger = logging.getLogger(__name__)
+
+
+def _process_item_in_thread(dbname, queue_item_id):
+    """Run one queued item in an isolated cursor from a background thread."""
+    try:
+        reg = odoo.registry(dbname)
+        with reg.cursor() as cr:
+            env = api.Environment(cr, odoo.SUPERUSER_ID, {})
+            item = env['queue.button.action'].browse(queue_item_id)
+            if not item.exists() or item.state != 'pending':
+                return
+            item._execute_item()
+            cr.commit()
+    except Exception:
+        _logger.exception('Threaded processing failed for queue item %s', queue_item_id)
 
 
 class QueueButtonAction(models.Model):
@@ -69,18 +86,31 @@ class QueueButtonAction(models.Model):
             except Exception:
                 rec.record_ids_display = ''
 
-    # ── Cron entry point ─────────────────────────────────────────────────────
+    # ── Async entry points ───────────────────────────────────────────────────
+    @api.model
+    def _dispatch_thread(self, queue_item_id):
+        thread = threading.Thread(
+            target=_process_item_in_thread,
+            args=(self.env.cr.dbname, queue_item_id),
+            name=f'button_action_queue_{queue_item_id}',
+            daemon=True,
+        )
+        thread.start()
+
+    def action_process_async(self):
+        """Start async processing thread(s) for pending queue records."""
+        for item in self.filtered(lambda r: r.state == 'pending'):
+            self._dispatch_thread(item.id)
+
     @api.model
     def _process_queue(self):
-        """Called by the scheduled action. Processes pending items one at a
-        time so that a failure in one does not affect the others."""
-        pending = self.search(
-            [('state', '=', 'pending')],
-            order='create_date asc',
-            limit=10,
-        )
-        for item in pending:
-            item._execute_item()
+        """Backward-compatible hook for previously installed cron records.
+
+        If a legacy cron still calls this method, dispatch pending items to
+        threads instead of failing.
+        """
+        pending = self.search([('state', '=', 'pending')], order='create_date asc', limit=10)
+        pending.action_process_async()
 
     # ── Execution ────────────────────────────────────────────────────────────
     def _execute_item(self):
@@ -95,6 +125,7 @@ class QueueButtonAction(models.Model):
         except Exception:
             err = traceback.format_exc()
             _logger.error('Queue button action %s failed:\n%s', self.id, err)
+            self.env.cr.rollback()
             self.sudo().write({'state': 'failed', 'error_message': err})
             self._notify_failure(err)
 
