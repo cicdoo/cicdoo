@@ -13,7 +13,7 @@ Endpoints:
     """,
     'author': "Barameg",
     'category': 'Technical',
-    'version': '19.0.1.0.0',
+    'version': '17.0.1.0.0',
     'depends': ['base', 'mail', 'web'],
     'data': [
         'security/ir.model.access.csv',
