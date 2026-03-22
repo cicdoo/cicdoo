@@ -1,22 +1,74 @@
+/* @odoo-module */
+
 import { _t } from "@web/core/l10n/translation";
 import { patch } from "@web/core/utils/patch";
-import { rpc } from "@web/core/network/rpc";
+import { jsonrpc } from "@web/core/network/rpc_service";
 import { Deferred } from "@web/core/utils/concurrency";
 import { AttachmentUploadService } from "@mail/core/common/attachment_upload_service";
 import { AttachmentUploader } from "@mail/core/common/attachment_uploader_hook";
 import { FileUploader } from "@web/views/fields/file_handler";
+
+// Helper equivalent to core's checkFileSize but with type guard for Files
+function isValidFileType(self, file) {
+    return typeof self.validFileType === "function" ? self.validFileType(file) : true;
+}
 import { getDataURLFromFile } from "@web/core/utils/urls";
 import { session } from "@web/session";
 
+// Runtime chunk size override (set from /chunk_upload/init response)
+let runtimeChunkSizeMb = null;
+
 /**
  * Chunk size in bytes.
- * Reads `chunk_upload_chunk_size_mb` from the Odoo session (set via
- * Settings → Technical → System Parameters → chunk_upload.chunk_size_mb).
- * Falls back to 90 MB so the default stays under Cloudflare's 100 MB limit.
+ * Priority: runtimeChunkSizeMb (from init), else session param, else 90 MB.
  */
 function getChunkSize() {
-    const mb = session.chunk_upload_chunk_size_mb;
-    return (mb && mb > 0 ? mb : 30) * 1024 * 1024;
+    const sessionMb = parseInt(session.chunk_upload_chunk_size_mb, 10);
+    const mb = Number.isFinite(runtimeChunkSizeMb) && runtimeChunkSizeMb > 0
+        ? runtimeChunkSizeMb
+        : (Number.isFinite(sessionMb) && sessionMb > 0 ? sessionMb : 90);
+    console.log('mb')
+    console.log(mb)
+    return mb * 1024 * 1024;
+}
+
+// Dedicated tmpId counter for chunked uploads to avoid colliding with core nextId
+let chunkTmpId = -1000000;
+
+function uploadChunk({ sessionToken, chunkIndex, chunk, filename, onProgress }) {
+    const form = new FormData();
+    form.append("csrf_token", odoo.csrf_token);
+    form.append("session_token", sessionToken);
+    form.append("chunk_index", String(chunkIndex));
+    form.append("ufile", chunk, filename);
+
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/chunk_upload/upload");
+        xhr.upload.onprogress = (ev) => {
+            if (!ev.lengthComputable || !onProgress) return;
+            onProgress(ev.loaded);
+        };
+        xhr.onload = () => {
+            if (xhr.status < 200 || xhr.status >= 300) {
+                reject(new Error(
+                    _t("Chunk %(index)s upload failed (HTTP %(status)s)", {
+                        index: chunkIndex,
+                        status: xhr.status,
+                    })
+                ));
+            } else {
+                const parsed = JSON.parse(xhr.responseText || "{}", (key, value) => value);
+                if (parsed.error) {
+                    reject(new Error(parsed.error));
+                } else {
+                    resolve(parsed);
+                }
+            }
+        };
+        xhr.onerror = () => reject(new Error(_t("Network error during chunk upload")));
+        xhr.send(form);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -28,7 +80,7 @@ function getChunkSize() {
 // ---------------------------------------------------------------------------
 patch(FileUploader.prototype, {
     async onFileChange(ev) {
-        const files = [...ev.target.files].filter((file) => this.validFileType(file));
+        const files = [...ev.target.files].filter((file) => isValidFileType(this, file));
         if (!files.length) {
             return;
         }
@@ -94,26 +146,29 @@ patch(AttachmentUploader.prototype, {
 });
 
 // ---------------------------------------------------------------------------
-// 3. Patch AttachmentUploadService.upload
+// 3. Patch AttachmentUploadService.uploadFile
 //    Files larger than getChunkSize() are split and sent through the chunk
-//    endpoints instead of a single XHR request.
+//    endpoints instead of the single XHR path used by core uploadFile.
 // ---------------------------------------------------------------------------
 patch(AttachmentUploadService.prototype, {
-    async upload(thread, composer, file, options) {
-        if (file.size <= getChunkSize()) {
-            return super.upload(...arguments);
+    async uploadFile(hooker, file, options) {
+        if (file instanceof File && file.size > getChunkSize()) {
+            return this._chunkedUpload(hooker, file, options);
         }
-        return this._chunkedUpload(thread, composer, file, options);
+        return super.uploadFile(...arguments);
     },
 
-    async _chunkedUpload(thread, composer, file, options) {
+    async _chunkedUpload(hooker, file, options) {
         const chunkSize = getChunkSize();
-        const tmpId = this.nextId--;
+        const tmpId = chunkTmpId--;
         const tmpURL = URL.createObjectURL(file);
+
+        const thread = hooker?.thread;
+        const composer = hooker?.composer;
 
         // Insert a placeholder attachment so the UI reflects the file immediately.
         this.uploadingAttachmentIds.add(tmpId);
-        this.targetsByTmpId.set(tmpId, { composer, thread });
+        this.hookersByTmpId.set(tmpId, hooker);
         // Build a minimal upload-like object that satisfies all patches of
         // _makeAttachmentData (e.g. the voice_message module reads upload.data.get("voice")).
         const fakeUpload = {
@@ -122,7 +177,7 @@ patch(AttachmentUploadService.prototype, {
             res_model: thread?.model,
             data: new FormData(),   // FormData.get() returns null for absent keys
         };
-        const placeholderAttachment = this.store["ir.attachment"].insert(
+        const placeholderAttachment = this.store.Attachment.insert(
             this._makeAttachmentData(fakeUpload, tmpId, composer ? undefined : thread, tmpURL)
         );
         if (composer) {
@@ -140,61 +195,48 @@ patch(AttachmentUploadService.prototype, {
         placeholderAttachment.chunkProgress = 0;
 
         try {
-            const totalChunks = Math.ceil(file.size / chunkSize);
-
-            // 1. Initialise the upload session.
-            const initResult = await rpc("/chunk_upload/init", {
+            // 1. Initialise the upload session (use provisional totalChunks with default chunk size)
+            const provisionalChunkSize = getChunkSize();
+            const provisionalTotalChunks = Math.ceil(file.size / provisionalChunkSize);
+            const initResult = await jsonrpc("/chunk_upload/init", {
                 filename: file.name,
-                total_chunks: totalChunks,
+                total_chunks: provisionalTotalChunks,
+                file_size: file.size,
             });
             if (initResult.error) {
                 throw new Error(initResult.error);
             }
-            const { session_token } = initResult;
+            const { session_token, chunk_size_mb, total_chunks: serverTotalChunks } = initResult;
+            if (Number.isFinite(chunk_size_mb) && chunk_size_mb > 0) {
+                runtimeChunkSizeMb = chunk_size_mb;
+            }
+
+            // Recompute chunk size and totalChunks with server-aligned value
+            const effectiveChunkSize = getChunkSize();
+            const totalChunks = Number.isFinite(serverTotalChunks) && serverTotalChunks > 0
+                ? serverTotalChunks
+                : Math.ceil(file.size / effectiveChunkSize);
 
             // 2. Upload each chunk sequentially, updating progress after each one.
             for (let i = 0; i < totalChunks; i++) {
-                const start = i * chunkSize;
-                const chunk = file.slice(start, start + chunkSize);
+                const start = i * effectiveChunkSize;
+                const chunk = file.slice(start, start + effectiveChunkSize);
 
-                const form = new FormData();
-                form.append("csrf_token", odoo.csrf_token);
-                form.append("session_token", session_token);
-                form.append("chunk_index", String(i));
-                form.append("ufile", chunk, file.name);
-
-                const bytesBeforeChunk = i * chunkSize;
-                const result = await new Promise((resolve, reject) => {
-                    const xhr = new XMLHttpRequest();
-                    xhr.open("POST", "/chunk_upload/upload");
-                    xhr.upload.onprogress = (ev) => {
-                        if (!ev.lengthComputable) return;
-                        const uploaded = bytesBeforeChunk + ev.loaded;
+                const bytesBeforeChunk = i * effectiveChunkSize;
+                await uploadChunk({
+                    sessionToken: session_token,
+                    chunkIndex: i,
+                    chunk,
+                    filename: file.name,
+                    onProgress: (chunkLoaded) => {
+                        const uploaded = bytesBeforeChunk + chunkLoaded;
                         placeholderAttachment.chunkProgress = Math.min(
                             99,
                             Math.round((uploaded / file.size) * 100)
                         );
-                    };
-                    xhr.onload = () => {
-                        if (xhr.status < 200 || xhr.status >= 300) {
-                            reject(new Error(
-                                _t("Chunk %(index)s upload failed (HTTP %(status)s)", {
-                                    index: i,
-                                    status: xhr.status,
-                                })
-                            ));
-                        } else {
-                            resolve(JSON.parse(xhr.responseText));
-                        }
-                    };
-                    xhr.onerror = () => reject(new Error(_t("Network error during chunk upload")));
-                    xhr.send(form);
+                    },
                 });
-                if (result.error) {
-                    throw new Error(result.error);
-                }
 
-                // Snap to the exact completed-chunk percentage after each chunk finishes.
                 placeholderAttachment.chunkProgress = Math.round(((i + 1) / totalChunks) * 100);
             }
 
@@ -208,15 +250,36 @@ patch(AttachmentUploadService.prototype, {
             if (options?.activity) {
                 finalizeParams.activity_id = options.activity.id;
             }
-            const finalizeResult = await rpc("/chunk_upload/finalize", finalizeParams);
+            const finalizeResult = await jsonrpc("/chunk_upload/finalize", finalizeParams);
             if (finalizeResult.error) {
                 throw new Error(finalizeResult.error);
             }
-
-            // 4. Hand off to the standard post-load handler so the store,
-            //    composer attachment list, and deferred update identically
-            //    to a normal upload.
-            this._processLoaded(thread, composer, { data: finalizeResult }, tmpId, def);
+            // 4. Manually mirror the core post-load path (since _processLoaded is not public)
+            const attachmentData = {
+                ...finalizeResult,
+                extension: file.name.split(".").pop(),
+            };
+            const attachment = this.store.Attachment.insert(attachmentData);
+            // Reset placeholder card visuals
+            placeholderAttachment.uploading = false;
+            placeholderAttachment.isChunkedUpload = false;
+            placeholderAttachment.chunkProgress = 0;
+            if (composer) {
+                const index = composer.attachments.findIndex(({ id }) => id === tmpId);
+                if (index >= 0) {
+                    composer.attachments[index] = attachment;
+                } else {
+                    composer.attachments.push(attachment);
+                }
+            }
+            this.uploadingAttachmentIds.delete(tmpId);
+            this.abortByAttachmentId.delete(tmpId);
+            const deferred = this.deferredByAttachmentId.get(tmpId);
+            if (deferred) {
+                deferred.resolve(attachment);
+                this.deferredByAttachmentId.delete(tmpId);
+            }
+            this.hookersByTmpId.delete(tmpId);
 
         } catch (e) {
             this.notificationService.add(
@@ -224,7 +287,11 @@ patch(AttachmentUploadService.prototype, {
                 { type: "danger" }
             );
             def.resolve();
-            this._cleanupUploading(tmpId);
+            // Core cleanup helper isn't exposed here; manually mirror its effects
+            this.uploadingAttachmentIds.delete(tmpId);
+            this.abortByAttachmentId.delete(tmpId);
+            this.deferredByAttachmentId.delete(tmpId);
+            this.hookersByTmpId.delete(tmpId);
         } finally {
             URL.revokeObjectURL(tmpURL);
         }
