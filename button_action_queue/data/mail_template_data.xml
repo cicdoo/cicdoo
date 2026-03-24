@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <data noupdate="1">
+    <data noupdate="0">
         <record id="email_template_action_result" model="mail.template">
             <field name="name">Button Action Queue: Result Notification</field>
             <field name="model_id" ref="button_action_queue.model_queue_button_action"/>
@@ -48,6 +48,20 @@
                 <strong>{{ 'Done' if ctx.get('success') else 'Failed' }}</strong>
             </td>
         </tr>
+        {% if ctx.get('success') and object.attachment_ids %}
+        <tr>
+            <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold; vertical-align: top;">Generated Reports</td>
+            <td style="padding: 8px 12px; border: 1px solid #dee2e6;">
+                {% for att in object.attachment_ids %}
+                <a href="{{ ctx.get('base_url', '') }}/web/content/{{ att.id }}?download=true"
+                   style="display: inline-block; margin: 2px 0; color: #007bff;">{{ att.name }}</a><br/>
+                {% endfor %}
+                <p style="margin: 6px 0 0; font-size: 12px; color: #6c757d;">
+                    The reports are also attached to this email.
+                </p>
+            </td>
+        </tr>
+        {% endif %}
         {% if not ctx.get('success') and object.error_message %}
         <tr>
             <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold; vertical-align: top;">Error Details</td>

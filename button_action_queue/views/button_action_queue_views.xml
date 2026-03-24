@@ -74,6 +74,7 @@
                 <field name="record_ids_display" string="Record IDs"/>
                 <field name="user_id"/>
                 <field name="state"/>
+                <field name="attachment_ids" string="Reports" widget="many2many_binary" optional="show" readonly="1"/>
             </list>
         </field>
     </record>
@@ -97,6 +98,9 @@
                     <group string="Arguments" invisible="not args_json">
                         <field name="args_json" nolabel="1" readonly="1"/>
                         <field name="kwargs_json" nolabel="1" readonly="1"/>
+                    </group>
+                    <group string="Generated Reports" invisible="not attachment_ids">
+                        <field name="attachment_ids" nolabel="1" readonly="1" widget="many2many_binary"/>
                     </group>
                     <group string="Error Details" invisible="not error_message">
                         <field name="error_message" nolabel="1" readonly="1"/>
