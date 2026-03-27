@@ -1,15 +1,24 @@
+import json
 import logging
 
 from odoo import http
 from odoo.http import request
-from odoo.addons.mail.tools.discuss import Store
+from werkzeug.wrappers import Response
 
 _logger = logging.getLogger(__name__)
 
 
+def _json_response(data, status=200):
+    return Response(
+        json.dumps(data, default=str),
+        headers=[('Content-Type', 'application/json')],
+        status=status,
+    )
+
+
 class ChunkUploadController(http.Controller):
 
-    @http.route('/chunk_upload/init', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/init', methods=['POST'], type='json', auth='public')
     def init_session(self, filename, total_chunks, **kwargs):
         """Initialize a chunked upload session.
 
@@ -45,18 +54,18 @@ class ChunkUploadController(http.Controller):
             {error: str}                 on failure
         """
         if not session_token:
-            return request.make_json_response({'error': 'session_token is required'}, status=400)
+            return _json_response({'error': 'session_token is required'}, status=400)
         try:
             chunk_index = int(chunk_index)
         except (TypeError, ValueError):
-            return request.make_json_response({'error': 'chunk_index must be an integer'}, status=400)
+            return _json_response({'error': 'chunk_index must be an integer'}, status=400)
 
         session = request.env['chunk.upload.session'].sudo().search([
             ('session_token', '=', session_token),
             ('state', '=', 'in_progress'),
         ], limit=1)
         if not session:
-            return request.make_json_response({'error': 'Invalid or expired session token'}, status=404)
+            return _json_response({'error': 'Invalid or expired session token'}, status=404)
 
         # Prevent duplicate chunks
         existing = request.env['chunk.upload.chunk'].sudo().search([
@@ -64,7 +73,7 @@ class ChunkUploadController(http.Controller):
             ('chunk_index', '=', chunk_index),
         ], limit=1)
         if existing:
-            return request.make_json_response({'error': f'Chunk {chunk_index} already received'}, status=409)
+            return _json_response({'error': f'Chunk {chunk_index} already received'}, status=409)
 
         data = ufile.read()
         request.env['chunk.upload.chunk'].sudo().create({
@@ -74,12 +83,12 @@ class ChunkUploadController(http.Controller):
         })
         session.sudo().write({'received_chunks': session.received_chunks + 1})
 
-        return request.make_json_response({
+        return _json_response({
             'received': session.received_chunks,
             'total': session.total_chunks,
         })
 
-    @http.route('/chunk_upload/finalize', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/finalize', methods=['POST'], type='json', auth='public')
     def finalize_upload(
         self,
         session_token,
@@ -134,7 +143,7 @@ class ChunkUploadController(http.Controller):
 
         try:
             attachment = request.env['ir.attachment'].sudo().create(vals)
-            attachment._post_add_create(**kwargs)
+            attachment._post_add_create()
         except Exception:
             _logger.exception('Failed to create attachment from chunked upload (session %s)', session_token)
             session.sudo().write({'state': 'failed'})
@@ -145,14 +154,14 @@ class ChunkUploadController(http.Controller):
         session.chunk_ids.unlink()
 
         return {
-            'store_data': Store().add(
-                attachment,
-                extra_fields=request.env['ir.attachment']._get_store_ownership_fields(),
-            ).get_result(),
-            'attachment_id': attachment.id,
+            'id': attachment.id,
+            'filename': attachment.name,
+            'name': attachment.name,
+            'mimetype': attachment.mimetype,
+            'size': attachment.file_size,
         }
 
-    @http.route('/chunk_upload/abort', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/abort', methods=['POST'], type='json', auth='public')
     def abort_upload(self, session_token, **kwargs):
         """Cancel a chunked upload session and clean up stored chunks.
 

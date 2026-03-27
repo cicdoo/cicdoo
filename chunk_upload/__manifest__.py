@@ -12,6 +12,7 @@ Endpoints:
   POST /chunk_upload/abort     - Cancel a session and clean up
     """,
     'author': "Barameg",
+    'license': 'LGPL-3',
     'category': 'Technical',
     'version': '15.0.1.0.0',
     'depends': ['base', 'mail', 'web'],
