@@ -8,6 +8,20 @@ from odoo.addons.web.controllers.main import DataSet
 
 _logger = logging.getLogger(__name__)
 
+# These methods manage their own cursor lifecycle (commit + Registry.new + reset)
+# and hold a table-level lock on ir_cron for the entire duration.
+# Running them from a background thread causes concurrent registry rebuild races
+# that result in partial/inconsistent module states.
+_SYNC_ONLY_METHODS = frozenset({
+    # ir.module.module — all three delegate to _button_immediate_function which
+    # acquires ir_cron FOR UPDATE + calls Registry.new(update_module=True) + cr.reset()
+    'button_immediate_install',
+    'button_immediate_uninstall',
+    'button_immediate_upgrade',
+    # base.module.upgrade wizard — same pattern: cr.commit + Registry.new + cr.reset
+    'upgrade_module',
+})
+
 
 class DataSetQueued(DataSet):
     """Extends the standard DataSet controller to intercept button calls that
@@ -23,6 +37,15 @@ class DataSetQueued(DataSet):
         If no: fall through to the standard synchronous execution.
         """
         Config = request.env['button.action.queue']
+        if method in _SYNC_ONLY_METHODS:
+            if Config.is_queued(model, method):
+                _logger.warning(
+                    'Queue rule for %s.%s ignored: method manages its own '
+                    'cursor and registry lifecycle; running synchronously.',
+                    model, method,
+                )
+            return super().call_button(model, method, args, kwargs)
+
         if Config.is_queued(model, method):
             args_json = json.dumps(args)
             Queue = request.env['queue.button.action'].sudo()
