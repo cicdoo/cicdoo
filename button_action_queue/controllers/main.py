@@ -2,9 +2,9 @@
 import json
 import logging
 
-from odoo import _
+from odoo import _, http
 from odoo.http import request
-from odoo.addons.web.controllers.dataset import DataSet
+from odoo.addons.web.controllers.main import DataSet
 
 _logger = logging.getLogger(__name__)
 
@@ -13,7 +13,8 @@ class DataSetQueued(DataSet):
     """Extends the standard DataSet controller to intercept button calls that
     are configured to run in the background."""
 
-    def call_button(self, model, method, args, kwargs, path=None):
+    @http.route()
+    def call_button(self, model, method, args, kwargs):
         """Check whether (model, method) is configured for background queuing.
 
         If yes: create a queue.button.action record and return an
@@ -60,6 +61,7 @@ class DataSetQueued(DataSet):
                 'kwargs_json': json.dumps(kwargs),
                 'user_id': request.env.uid,
             })
+            queue_item.action_process_async()
             _logger.info(
                 'Queued button action: %s.%s (queue id=%s, user=%s)',
                 model, method, queue_item.id, request.env.uid,
@@ -80,4 +82,4 @@ class DataSetQueued(DataSet):
                 },
             }
 
-        return super().call_button(model, method, args, kwargs, path=path)
+        return super().call_button(model, method, args, kwargs)

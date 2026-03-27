@@ -7,13 +7,13 @@
         <field name="name">button.action.queue.list</field>
         <field name="model">button.action.queue</field>
         <field name="arch" type="xml">
-            <list string="Button Action Queue Rules">
+            <tree string="Button Action Queue Rules">
                 <field name="model_id"/>
                 <field name="model_name" optional="hide"/>
                 <field name="action_id"/>
                 <field name="action_name"/>
                 <field name="active" widget="boolean_toggle"/>
-            </list>
+            </tree>
         </field>
     </record>
 
@@ -47,7 +47,7 @@
     <record id="action_button_action_queue" model="ir.actions.act_window">
         <field name="name">Queue Rules</field>
         <field name="res_model">button.action.queue</field>
-        <field name="view_mode">list,form</field>
+        <field name="view_mode">tree,form</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
                 Configure your first button action queue rule
@@ -65,7 +65,7 @@
         <field name="name">queue.button.action.list</field>
         <field name="model">queue.button.action</field>
         <field name="arch" type="xml">
-            <list string="Action Queue Log" decoration-danger="state == 'failed'"
+            <tree string="Action Queue Log" decoration-danger="state == 'failed'"
                   decoration-success="state == 'done'"
                   decoration-muted="state == 'running'">
                 <field name="create_date" string="Queued At"/>
@@ -74,7 +74,7 @@
                 <field name="record_ids_display" string="Record IDs"/>
                 <field name="user_id"/>
                 <field name="state"/>
-            </list>
+            </tree>
         </field>
     </record>
 
@@ -94,11 +94,17 @@
                             <field name="create_date" string="Queued At"/>
                         </group>
                     </group>
-                    <group string="Arguments" invisible="not args_json">
+                    <group string="Generated Files"
+                           attrs="{'invisible': [('attachment_ids', '=', [])]}">
+                        <field name="attachment_ids" nolabel="1" readonly="1"/>
+                    </group>
+                    <group string="Arguments"
+                           attrs="{'invisible': [('args_json', '=', False)]}">
                         <field name="args_json" nolabel="1" readonly="1"/>
                         <field name="kwargs_json" nolabel="1" readonly="1"/>
                     </group>
-                    <group string="Error Details" invisible="not error_message">
+                    <group string="Error Details"
+                           attrs="{'invisible': [('error_message', '=', False)]}">
                         <field name="error_message" nolabel="1" readonly="1"/>
                     </group>
                 </sheet>
@@ -109,7 +115,7 @@
     <record id="action_queue_button_action_log" model="ir.actions.act_window">
         <field name="name">Action Queue Log</field>
         <field name="res_model">queue.button.action</field>
-        <field name="view_mode">list,form</field>
+        <field name="view_mode">tree,form</field>
         <field name="help" type="html">
             <p class="o_view_nocontent_smiling_face">
                 No queued actions yet

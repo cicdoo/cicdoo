@@ -16,7 +16,7 @@ Features:
     'author': "Barameg",
     'website': "https://www.barameg.co",
     'category': 'Technical',
-    'version': '19.0.1.0.0',
+    'version': '15.0.1.0.0',
     'license': 'LGPL-3',
     'depends': ['web', 'mail', 'bus'],
     'data': [
@@ -26,6 +26,11 @@ Features:
         'views/button_action_queue_views.xml',
         'views/menu_views.xml',
     ],
+    'assets': {
+        'web.assets_backend': [
+            'button_action_queue/static/src/queue_notification_service.js',
+        ],
+    },
     'installable': True,
     'application': False,
     'auto_install': False,
