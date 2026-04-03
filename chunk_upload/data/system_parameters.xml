@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="param_chunk_upload_chunk_size_mb" model="ir.config_parameter">
+        <field name="key">chunk_upload.chunk_size_mb</field>
+        <field name="value">90</field>
+    </record>
+    <record id="param_chunk_upload_import_batch_size" model="ir.config_parameter">
+        <field name="key">chunk_upload.import_batch_size</field>
+        <field name="value">2000</field>
+    </record>
+    <record id="param_chunk_upload_csv_encoding_sample_kb" model="ir.config_parameter">
+        <field name="key">chunk_upload.csv_encoding_sample_kb</field>
+        <field name="value">128</field>
+    </record>
+    <record id="param_chunk_upload_csv_separator_sample_kb" model="ir.config_parameter">
+        <field name="key">chunk_upload.csv_separator_sample_kb</field>
+        <field name="value">1024</field>
+    </record>
+</odoo>

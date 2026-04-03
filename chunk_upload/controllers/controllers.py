@@ -1,5 +1,6 @@
 import json
 import logging
+import mimetypes
 
 from odoo import http
 from odoo.http import request
@@ -160,6 +161,61 @@ class ChunkUploadController(http.Controller):
             'mimetype': attachment.mimetype,
             'size': attachment.file_size,
         }
+
+    @http.route('/chunk_upload/finalize_import', methods=['POST'], type='json', auth='user')
+    def finalize_import(self, session_token, import_id, **kwargs):
+        """Assemble all chunks and write bytes into a base_import.import record.
+
+        Params:
+            session_token - token from /chunk_upload/init
+            import_id     - ID of the base_import.import transient record
+
+        Returns:
+            {result: True}  on success  (matches /base_import/set_file shape)
+            {error: str}    on failure
+        """
+        if not session_token:
+            return {'error': 'session_token is required'}
+        if not import_id:
+            return {'error': 'import_id is required'}
+
+        session = request.env['chunk.upload.session'].sudo().search([
+            ('session_token', '=', session_token),
+            ('state', '=', 'in_progress'),
+        ], limit=1)
+        if not session:
+            return {'error': 'Invalid or expired session token'}
+
+        chunks = session.chunk_ids
+        if len(chunks) != session.total_chunks:
+            return {
+                'error': (
+                    f'Not all chunks received: got {len(chunks)}, '
+                    f'expected {session.total_chunks}'
+                )
+            }
+
+        raw_data = b''.join(chunk.data or b'' for chunk in chunks)
+        file_type = mimetypes.guess_type(session.filename)[0] or 'application/octet-stream'
+
+        try:
+            import_record = request.env['base_import.import'].browse(int(import_id))
+            import_record.write({
+                'file': raw_data,
+                'file_name': session.filename,
+                'file_type': file_type,
+            })
+        except Exception:
+            _logger.exception(
+                'Failed to write chunked import data (session %s)', session_token
+            )
+            session.sudo().write({'state': 'failed'})
+            return {'error': 'Failed to assemble import file. See server logs for details.'}
+
+        session.sudo().write({'state': 'complete'})
+        session.chunk_ids.unlink()
+
+        return {'result': True}
 
     @http.route('/chunk_upload/abort', methods=['POST'], type='json', auth='public')
     def abort_upload(self, session_token, **kwargs):

@@ -15,9 +15,10 @@ Endpoints:
     'license': 'LGPL-3',
     'category': 'Technical',
     'version': '15.0.1.0.0',
-    'depends': ['base', 'mail', 'web'],
+    'depends': ['base', 'mail', 'web', 'base_import'],
     'data': [
         'security/ir.model.access.csv',
+        'data/system_parameters.xml',
         'data/cron.xml',
     ],
     'assets': {
@@ -25,6 +26,7 @@ Endpoints:
             'chunk_upload/static/src/chunk_upload_patch.js',
             'chunk_upload/static/src/chunk_upload_progress.xml',
             'chunk_upload/static/src/chunk_upload_progress.scss',
+            'chunk_upload/static/src/import_chunk_upload.js',
         ],
     },
 }
