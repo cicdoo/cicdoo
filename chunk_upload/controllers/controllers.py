@@ -1,15 +1,16 @@
 import logging
+import os
+import tempfile
 
 from odoo import http
 from odoo.http import request
-from odoo.addons.mail.tools.discuss import Store
 
 _logger = logging.getLogger(__name__)
 
 
 class ChunkUploadController(http.Controller):
 
-    @http.route('/chunk_upload/init', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/init', methods=['POST'], type='json', auth='public')
     def init_session(self, filename, total_chunks, **kwargs):
         """Initialize a chunked upload session.
 
@@ -58,7 +59,6 @@ class ChunkUploadController(http.Controller):
         if not session:
             return request.make_json_response({'error': 'Invalid or expired session token'}, status=404)
 
-        # Prevent duplicate chunks
         existing = request.env['chunk.upload.chunk'].sudo().search([
             ('session_id', '=', session.id),
             ('chunk_index', '=', chunk_index),
@@ -79,7 +79,7 @@ class ChunkUploadController(http.Controller):
             'total': session.total_chunks,
         })
 
-    @http.route('/chunk_upload/finalize', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/finalize', methods=['POST'], type='json', auth='public')
     def finalize_upload(
         self,
         session_token,
@@ -92,13 +92,12 @@ class ChunkUploadController(http.Controller):
     ):
         """Assemble all chunks and create an ir.attachment.
 
-        Mirrors the parameters of /mail/attachment/upload and
-        /web/binary/upload_attachment so clients can switch endpoints
-        transparently after chunking is done.
+        Response shape mirrors /mail/attachment/upload so the v16 mail JS
+        _onAttachmentUploaded handler can consume it without modification.
 
         Returns:
-            {attachment_id, filename, mimetype, size}  on success
-            {error: str}                               on failure
+            {id, name, filename, mimetype, size}  on success
+            {error: str}                          on failure
         """
         if not session_token:
             return {'error': 'session_token is required'}
@@ -110,7 +109,7 @@ class ChunkUploadController(http.Controller):
         if not session:
             return {'error': 'Invalid or expired session token'}
 
-        chunks = session.chunk_ids  # already ordered by chunk_index via _order
+        chunks = session.chunk_ids  # ordered by chunk_index via _order
         if len(chunks) != session.total_chunks:
             return {
                 'error': (
@@ -119,12 +118,10 @@ class ChunkUploadController(http.Controller):
                 )
             }
 
-        # Assemble raw bytes from ordered chunks
         raw_data = b''.join(chunk.data or b'' for chunk in chunks)
 
         vals = {'name': session.filename, 'raw': raw_data}
 
-        # Determine attachment linkage (same logic as mail attachment upload)
         if is_pending and is_pending != 'false':
             vals.update({'res_id': 0, 'res_model': 'mail.compose.message'})
         elif thread_model and thread_id:
@@ -134,25 +131,97 @@ class ChunkUploadController(http.Controller):
 
         try:
             attachment = request.env['ir.attachment'].sudo().create(vals)
-            attachment._post_add_create(**kwargs)
+            attachment._post_add_create()
         except Exception:
-            _logger.exception('Failed to create attachment from chunked upload (session %s)', session_token)
+            _logger.exception(
+                'Failed to create attachment from chunked upload (session %s)', session_token
+            )
             session.sudo().write({'state': 'failed'})
             return {'error': 'Failed to assemble attachment. See server logs for details.'}
 
-        # Mark session complete and delete chunk data
         session.sudo().write({'state': 'complete'})
         session.chunk_ids.unlink()
 
-        return {
-            'store_data': Store().add(
-                attachment,
-                extra_fields=request.env['ir.attachment']._get_store_ownership_fields(),
-            ).get_result(),
-            'attachment_id': attachment.id,
+        attachmentData = {
+            'id': attachment.id,
+            'name': attachment.name,
+            'filename': attachment.name,
+            'mimetype': attachment.mimetype,
+            'size': attachment.file_size,
         }
+        if attachment.access_token:
+            attachmentData['accessToken'] = attachment.access_token
+        return attachmentData
 
-    @http.route('/chunk_upload/abort', methods=['POST'], type='jsonrpc', auth='public')
+    @http.route('/chunk_upload/finalize_import', methods=['POST'], type='json', auth='user')
+    def finalize_import(self, session_token, import_id, **kwargs):
+        """Assemble all chunks into a temp file and link it to a base_import.import record.
+
+        auth='user' because we browse base_import.import without sudo().
+
+        Returns:
+            {status: 'ready', file_name: str}  on success
+            {error: str}                        on failure
+        """
+        if not session_token:
+            return {'error': 'session_token is required'}
+        if not import_id:
+            return {'error': 'import_id is required'}
+
+        session = request.env['chunk.upload.session'].sudo().search([
+            ('session_token', '=', session_token),
+            ('state', '=', 'in_progress'),
+        ], limit=1)
+        if not session:
+            return {'error': 'Invalid or expired session token'}
+
+        chunks = session.chunk_ids
+        if len(chunks) != session.total_chunks:
+            return {
+                'error': (
+                    f'Not all chunks received: got {len(chunks)}, '
+                    f'expected {session.total_chunks}'
+                )
+            }
+
+        # Write assembled bytes to a temp file so the import can stream it
+        # without loading everything into memory.
+        try:
+            suffix = os.path.splitext(session.filename)[1] or '.tmp'
+            tmp = tempfile.NamedTemporaryFile(
+                suffix=suffix, prefix='chunk_import_', delete=False
+            )
+            for chunk in chunks:
+                tmp.write(chunk.data or b'')
+            tmp.flush()
+            tmp.close()
+        except Exception:
+            _logger.exception(
+                'Failed to write temp file for import (session %s)', session_token
+            )
+            session.sudo().write({'state': 'failed'})
+            return {'error': 'Failed to assemble import file. See server logs for details.'}
+
+        # Link temp file to the base_import.import record (no sudo — auth='user').
+        import_record = request.env['base_import.import'].browse(int(import_id))
+        if not import_record.exists():
+            os.unlink(tmp.name)
+            return {'error': f'import record {import_id} not found'}
+
+        import_record.write({
+            'file_name': session.filename,
+            'file_type': _guess_content_type(session.filename),
+            'file_path': tmp.name,
+            # Clear the binary field so the original reader cannot be triggered.
+            'file': False,
+        })
+
+        session.sudo().write({'state': 'complete'})
+        session.chunk_ids.unlink()
+
+        return {'status': 'ready', 'file_name': session.filename}
+
+    @http.route('/chunk_upload/abort', methods=['POST'], type='json', auth='public')
     def abort_upload(self, session_token, **kwargs):
         """Cancel a chunked upload session and clean up stored chunks.
 
@@ -169,3 +238,13 @@ class ChunkUploadController(http.Controller):
             session.chunk_ids.unlink()
             session.unlink()
         return {'status': 'aborted'}
+
+
+def _guess_content_type(filename):
+    """Return a basic MIME type from file extension."""
+    ext = os.path.splitext(filename)[1].lower()
+    return {
+        '.csv': 'text/csv',
+        '.xls': 'application/vnd.ms-excel',
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }.get(ext, 'application/octet-stream')

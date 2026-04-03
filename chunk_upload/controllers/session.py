@@ -5,7 +5,7 @@ from odoo.addons.web.controllers.home import Home
 
 class ChunkUploadHome(Home):
 
-    @http.route('/web/session/get_session_info', type='jsonrpc', auth='none')
+    @http.route('/web/session/get_session_info', type='json', auth='none')
     def session_info(self, **kwargs):
         result = super().session_info(**kwargs)
         icp = request.env['ir.config_parameter'].sudo()
