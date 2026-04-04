@@ -118,7 +118,28 @@ class ChunkUploadController(http.Controller):
                 )
             }
 
-        raw_data = b''.join(chunk.data or b'' for chunk in chunks)
+        # Stream chunks to a temp file to avoid a single large allocation.
+        try:
+            suffix = os.path.splitext(session.filename)[1] or '.tmp'
+            tmp = tempfile.NamedTemporaryFile(
+                suffix=suffix, prefix='chunk_upload_', delete=False
+            )
+            for chunk in chunks:
+                tmp.write(chunk.data or b'')
+            tmp.flush()
+            tmp.close()
+        except Exception:
+            _logger.exception(
+                'Failed to write temp file for upload (session %s)', session_token
+            )
+            session.sudo().write({'state': 'failed'})
+            return {'error': 'Failed to assemble attachment. See server logs for details.'}
+
+        try:
+            with open(tmp.name, 'rb') as f:
+                raw_data = f.read()
+        finally:
+            os.unlink(tmp.name)
 
         vals = {'name': session.filename, 'raw': raw_data}
 
@@ -222,7 +243,7 @@ class ChunkUploadController(http.Controller):
         return {'status': 'ready', 'file_name': session.filename}
 
     @http.route('/chunk_upload/abort', methods=['POST'], type='json', auth='public')
-    def abort_upload(self, session_token, **kwargs):
+    def abort_upload(self, session_token=None, **kwargs):
         """Cancel a chunked upload session and clean up stored chunks.
 
         Returns:
