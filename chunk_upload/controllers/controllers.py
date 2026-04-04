@@ -1,6 +1,8 @@
 import json
 import logging
 import mimetypes
+import os
+import tempfile
 
 from odoo import http
 from odoo.http import request
@@ -129,8 +131,18 @@ class ChunkUploadController(http.Controller):
                 )
             }
 
-        # Assemble raw bytes from ordered chunks
-        raw_data = b''.join(chunk.data or b'' for chunk in chunks)
+        # Assemble raw bytes from ordered chunks, streaming through a temp file
+        # to avoid holding all chunk data and the joined result in memory at once.
+        tmp_fd, tmp_path = tempfile.mkstemp()
+        try:
+            with os.fdopen(tmp_fd, 'wb') as tmp_file:
+                for chunk in chunks:
+                    tmp_file.write(chunk.data or b'')
+                    chunk.invalidate_cache(['data'], chunk.ids)
+            with open(tmp_path, 'rb') as tmp_file:
+                raw_data = tmp_file.read()
+        finally:
+            os.unlink(tmp_path)
 
         vals = {'name': session.filename, 'raw': raw_data}
 
@@ -195,7 +207,16 @@ class ChunkUploadController(http.Controller):
                 )
             }
 
-        raw_data = b''.join(chunk.data or b'' for chunk in chunks)
+        tmp_fd, tmp_path = tempfile.mkstemp()
+        try:
+            with os.fdopen(tmp_fd, 'wb') as tmp_file:
+                for chunk in chunks:
+                    tmp_file.write(chunk.data or b'')
+                    chunk.invalidate_cache(['data'], chunk.ids)
+            with open(tmp_path, 'rb') as tmp_file:
+                raw_data = tmp_file.read()
+        finally:
+            os.unlink(tmp_path)
         file_type = mimetypes.guess_type(session.filename)[0] or 'application/octet-stream'
 
         try:
