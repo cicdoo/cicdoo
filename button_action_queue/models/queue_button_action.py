@@ -13,6 +13,37 @@ from odoo.api import call_kw
 
 _logger = logging.getLogger(__name__)
 
+# ── Concurrency control ─────────────────────────────────────────────────────
+# Limits the number of background actions running at the same time.
+# Configured via ir.config_parameter "button_action_queue.max_workers" (default 1).
+# Value is read once on first use; restart the server to pick up changes.
+_worker_semaphore = None
+_semaphore_init_lock = threading.Lock()
+
+
+def _get_worker_semaphore(dbname):
+    global _worker_semaphore
+    if _worker_semaphore is not None:
+        return _worker_semaphore
+    with _semaphore_init_lock:
+        if _worker_semaphore is not None:
+            return _worker_semaphore
+        max_workers = 1
+        try:
+            reg = odoo.registry(dbname)
+            with reg.cursor() as cr:
+                env = api.Environment(cr, odoo.SUPERUSER_ID, {})
+                max_workers = int(env['ir.config_parameter'].get_param(
+                    'button_action_queue.max_workers', '1'
+                ))
+                max_workers = max(1, max_workers)
+        except Exception:
+            _logger.warning('Could not read max_workers parameter, defaulting to 1')
+        _worker_semaphore = threading.Semaphore(max_workers)
+        _logger.info('Action queue worker semaphore initialised with max_workers=%d', max_workers)
+        return _worker_semaphore
+
+
 _REPORT_MIME_TYPES = {
     'pdf': 'application/pdf',
     'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -26,7 +57,13 @@ _REPORT_MIME_TYPES = {
 
 
 def _process_item_in_thread(dbname, queue_item_id):
-    """Run one queued item in an isolated cursor from a background thread."""
+    """Run one queued item in an isolated cursor from a background thread.
+
+    Acquires the global worker semaphore before processing so that at most
+    ``button_action_queue.max_workers`` items run concurrently.
+    """
+    sem = _get_worker_semaphore(dbname)
+    sem.acquire()
     try:
         reg = odoo.registry(dbname)
         with reg.cursor() as cr:
@@ -38,6 +75,8 @@ def _process_item_in_thread(dbname, queue_item_id):
             cr.commit()
     except Exception:
         _logger.exception('Threaded processing failed for queue item %s', queue_item_id)
+    finally:
+        sem.release()
 
 
 class QueueButtonAction(models.Model):
@@ -49,8 +88,18 @@ class QueueButtonAction(models.Model):
     _order = 'create_date desc'
 
     # ── Call parameters ──────────────────────────────────────────────────────
-    model_name = fields.Char(string='Model', required=True, readonly=True)
-    action_name = fields.Char(string='Action', required=True, readonly=True)
+    queue_type = fields.Selection(
+        [
+            ('button', 'Button Method'),
+            ('server_action', 'Server Action'),
+        ],
+        string='Type',
+        default='button',
+        required=True,
+        readonly=True,
+    )
+    model_name = fields.Char(string='Model', readonly=True)
+    action_name = fields.Char(string='Action', readonly=True)
     args_json = fields.Text(
         string='Args (JSON)',
         readonly=True,
@@ -60,6 +109,19 @@ class QueueButtonAction(models.Model):
         string='Kwargs (JSON)',
         readonly=True,
         help='Keyword arguments serialised as JSON.',
+    )
+
+    # ── Server action parameters ─────────────────────────────────────────────
+    server_action_id = fields.Many2one(
+        'ir.actions.server',
+        string='Server Action',
+        readonly=True,
+        ondelete='set null',
+    )
+    context_json = fields.Text(
+        string='Context (JSON)',
+        readonly=True,
+        help='Request context serialised as JSON for server action execution.',
     )
 
     # ── State tracking ───────────────────────────────────────────────────────
@@ -74,6 +136,17 @@ class QueueButtonAction(models.Model):
         default='pending',
         required=True,
         readonly=True,
+    )
+    progress = fields.Integer(
+        string='Progress (%)',
+        default=0,
+        readonly=True,
+        help='Execution progress reported by the action (0–100).',
+    )
+    progress_message = fields.Char(
+        string='Progress Details',
+        readonly=True,
+        help='Free-text status message updated by the action during execution.',
     )
     user_id = fields.Many2one(
         'res.users',
@@ -110,6 +183,41 @@ class QueueButtonAction(models.Model):
             except Exception:
                 rec.record_ids_display = ''
 
+    # ── Progress reporting ─────────────────────────────────────────────────────
+
+    def update_progress(self, percent, message=None):
+        """Update execution progress from within the running action.
+
+        Uses a **separate cursor** so the update is visible immediately to
+        other transactions (e.g. the UI polling the queue log).
+
+        :param int percent: Progress percentage (clamped to 0–100).
+        :param str message: Optional human-readable status message.
+
+        Usage from an action method::
+
+            queue_id = self.env.context.get('queue_action_id')
+            if queue_id:
+                queue = self.env['queue.button.action'].browse(queue_id)
+                queue.update_progress(50, "Halfway done")
+        """
+        self.ensure_one()
+        percent = max(0, min(100, int(percent)))
+        vals = {'progress': percent}
+        if message is not None:
+            vals['progress_message'] = message
+        try:
+            reg = odoo.registry(self.env.cr.dbname)
+            with reg.cursor() as cr:
+                env = api.Environment(cr, odoo.SUPERUSER_ID, {})
+                env['queue.button.action'].browse(self.id).write(vals)
+                cr.commit()
+        except Exception:
+            _logger.debug(
+                'Could not update progress for queue item %s', self.id,
+                exc_info=True,
+            )
+
     # ── Async entry points ───────────────────────────────────────────────────
     @api.model
     def _dispatch_thread(self, queue_item_id):
@@ -145,20 +253,43 @@ class QueueButtonAction(models.Model):
         try:
             result = self._run_method()
             self._process_action_result(result)
-            self.sudo().write({'state': 'done', 'error_message': False})
+            self.sudo().write({
+                'state': 'done',
+                'error_message': False,
+                'progress': 100,
+                'progress_message': False,
+            })
             self._notify_success()
         except Exception:
             err = traceback.format_exc()
             _logger.error('Queue button action %s failed:\n%s', self.id, err)
             self.env.cr.rollback()
-            self.sudo().write({'state': 'failed', 'error_message': err})
+            self.sudo().write({
+                'state': 'failed',
+                'error_message': err,
+                'progress': 0,
+                'progress_message': False,
+            })
             self._notify_failure(err)
 
     def _run_method(self):
-        """Reproduce the original RPC call under the requesting user."""
+        """Reproduce the original RPC call under the requesting user.
+
+        Injects ``queue_action_id`` into the context so the executing method
+        can optionally call :meth:`update_progress` to report progress::
+
+            queue_id = self.env.context.get('queue_action_id')
+            if queue_id:
+                self.env['queue.button.action'].browse(queue_id).update_progress(50, "Halfway")
+        """
+        ctx = dict(self.env.context, queue_action_id=self.id)
+        env = self.env(user=self.user_id.id, context=ctx)
+        if self.queue_type == 'server_action' and self.server_action_id:
+            ctx = json.loads(self.context_json) if self.context_json else {}
+            action = env['ir.actions.server'].with_context(**ctx).browse(self.server_action_id.id)
+            return action.run()
         args = json.loads(self.args_json) if self.args_json else []
         kwargs = json.loads(self.kwargs_json) if self.kwargs_json else {}
-        env = self.env(user=self.user_id.id)
         return call_kw(env[self.model_name], self.action_name, args, kwargs)
 
     def _process_action_result(self, result):

@@ -11,5 +11,10 @@
             <field name="interval_number">1</field>
             <field name="interval_type">minutes</field>
         </record>
+
+        <record id="param_max_workers" model="ir.config_parameter">
+            <field name="key">button_action_queue.max_workers</field>
+            <field name="value">1</field>
+        </record>
     </data>
 </odoo>

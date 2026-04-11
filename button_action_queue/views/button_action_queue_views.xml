@@ -8,10 +8,12 @@
         <field name="model">button.action.queue</field>
         <field name="arch" type="xml">
             <list string="Button Action Queue Rules">
-                <field name="model_id"/>
+                <field name="queue_type"/>
+                <field name="model_id" optional="show"/>
                 <field name="model_name" optional="hide"/>
-                <field name="action_id"/>
-                <field name="action_name"/>
+                <field name="action_id" optional="show"/>
+                <field name="action_name" optional="show"/>
+                <field name="server_action_id" optional="show"/>
                 <field name="active" widget="boolean_toggle"/>
             </list>
         </field>
@@ -23,20 +25,28 @@
         <field name="arch" type="xml">
             <form string="Button Action Queue Rule">
                 <sheet>
-                    <div class="oe_title">
-                        <label for="model_id"/>
-                        <h1><field name="model_id"/></h1>
-                    </div>
                     <group>
                         <group>
-                            <field name="model_name" readonly="1"/>
-                            <field name="action_id"
-                                   domain="[('model_id', '=', model_id)]"
-                                   context="{'default_model_id': model_id}"/>
-                            <field name="action_name" readonly="1"/>
+                            <field name="queue_type" widget="radio"/>
                         </group>
                         <group>
                             <field name="active"/>
+                        </group>
+                    </group>
+                    <group invisible="queue_type != 'button'">
+                        <group>
+                            <field name="model_id" required="queue_type == 'button'"/>
+                            <field name="model_name" readonly="1"/>
+                            <field name="action_id"
+                                   domain="[('model_id', '=', model_id)]"
+                                   context="{'default_model_id': model_id}"
+                                   required="queue_type == 'button'"/>
+                            <field name="action_name" readonly="1"/>
+                        </group>
+                    </group>
+                    <group invisible="queue_type != 'server_action'">
+                        <group>
+                            <field name="server_action_id" required="queue_type == 'server_action'"/>
                         </group>
                     </group>
                 </sheet>
@@ -69,11 +79,15 @@
                   decoration-success="state == 'done'"
                   decoration-muted="state == 'running'">
                 <field name="create_date" string="Queued At"/>
-                <field name="model_name"/>
+                <field name="queue_type"/>
+                <field name="model_name" optional="show"/>
                 <field name="action_name"/>
+                <field name="server_action_id" optional="hide"/>
                 <field name="record_ids_display" string="Record IDs"/>
                 <field name="user_id"/>
                 <field name="state"/>
+                <field name="progress" widget="progressbar" optional="show"/>
+                <field name="progress_message" optional="hide"/>
                 <field name="attachment_ids" string="Reports" widget="many2many_binary" optional="show" readonly="1"/>
             </list>
         </field>
@@ -87,17 +101,28 @@
                 <sheet>
                     <group>
                         <group>
+                            <field name="queue_type"/>
                             <field name="model_name"/>
                             <field name="action_name"/>
+                            <field name="server_action_id" invisible="queue_type != 'server_action'"/>
                             <field name="record_ids_display"/>
                             <field name="user_id"/>
                             <field name="state"/>
                             <field name="create_date" string="Queued At"/>
                         </group>
                     </group>
+                    <group string="Progress" invisible="state not in ('running',)">
+                        <group>
+                            <field name="progress" widget="progressbar"/>
+                            <field name="progress_message"/>
+                        </group>
+                    </group>
                     <group string="Arguments" invisible="not args_json">
                         <field name="args_json" nolabel="1" readonly="1"/>
                         <field name="kwargs_json" nolabel="1" readonly="1"/>
+                    </group>
+                    <group string="Context" invisible="not context_json">
+                        <field name="context_json" nolabel="1" readonly="1"/>
                     </group>
                     <group string="Generated Reports" invisible="not attachment_ids">
                         <field name="attachment_ids" nolabel="1" readonly="1" widget="many2many_binary"/>

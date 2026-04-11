@@ -10,13 +10,14 @@ Features:
 - Configure which (model, action) pairs should be queued
 - Populates available model actions automatically via dir(model) on model change
 - Overrides /web/dataset/call_button to intercept configured methods
+- Overrides /web/action/run to intercept configured server actions
 - Scheduled action processes the queue automatically
 - Notifies users via UI (bus) notification and email when done or failed
     """,
     'author': "Barameg",
     'website': "https://www.barameg.co",
     'category': 'Technical',
-    'version': '18.0.1.1.0',
+    'version': '18.0.1.2.0',
     'license': 'LGPL-3',
     'depends': ['web', 'mail', 'bus'],
     'data': [
