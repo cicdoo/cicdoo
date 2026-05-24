@@ -1,4 +1,5 @@
 import cProfile
+import json
 import logging
 import os
 import re
@@ -84,6 +85,14 @@ class CicdooProfilerRun(models.Model):
         help="Comma-separated IDs to call the method on. "
              "Leave empty to call on an empty recordset (e.g. for @api.model methods).",
     )
+    args_json = fields.Text(
+        string='Args (JSON)',
+        help="Positional arguments as a JSON array, e.g. [[('state','=','sale')], ['product_id'], ['amount_total:sum']]",
+    )
+    kwargs_json = fields.Text(
+        string='Kwargs (JSON)',
+        help="Keyword arguments as a JSON object, e.g. {\"limit\": 80}",
+    )
     state = fields.Selection(
         [('draft', 'Draft'), ('done', 'Done'), ('failed', 'Failed')],
         default='draft', required=True, readonly=True,
@@ -128,6 +137,26 @@ class CicdooProfilerRun(models.Model):
         except ValueError:
             raise UserError(_("Record IDs must be a comma-separated list of integers."))
 
+    def _parse_call_args(self):
+        self.ensure_one()
+        args = []
+        kwargs = {}
+        if self.args_json:
+            try:
+                args = json.loads(self.args_json)
+                if not isinstance(args, list):
+                    raise ValueError("must be a JSON array")
+            except (ValueError, TypeError) as e:
+                raise UserError(_("Args (JSON) is invalid: %s", e))
+        if self.kwargs_json:
+            try:
+                kwargs = json.loads(self.kwargs_json)
+                if not isinstance(kwargs, dict):
+                    raise ValueError("must be a JSON object")
+            except (ValueError, TypeError) as e:
+                raise UserError(_("Kwargs (JSON) is invalid: %s", e))
+        return args, kwargs
+
     def _resolve_target(self):
         self.ensure_one()
         if self.model_name not in self.env:
@@ -161,6 +190,7 @@ class CicdooProfilerRun(models.Model):
     def action_run(self):
         self.ensure_one()
         method = self._resolve_target()
+        args, kwargs = self._parse_call_args()
 
         self.write({'state': 'draft', 'started_at': fields.Datetime.now(),
                     'error': False, 'duration_seconds': 0.0})
@@ -173,7 +203,7 @@ class CicdooProfilerRun(models.Model):
             with self.env.cr.savepoint():
                 profiler.enable()
                 try:
-                    result = method()
+                    result = method(*args, **kwargs)
                 finally:
                     profiler.disable()
         except Exception as e:

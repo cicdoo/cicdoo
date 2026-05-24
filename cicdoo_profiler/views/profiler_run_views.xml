@@ -46,6 +46,10 @@
                                    placeholder="e.g. button_validate"/>
                             <field name="record_ids_text" readonly="state == 'done'"
                                    placeholder="e.g. 12,13,14"/>
+                            <field name="args_json" readonly="state == 'done'"
+                                   placeholder='e.g. [[["state","=","sale"]], ["product_id"], ["amount_total:sum"]]'/>
+                            <field name="kwargs_json" readonly="state == 'done'"
+                                   placeholder='e.g. {"limit": 80}'/>
                         </group>
                         <group string="Result">
                             <field name="started_at"/>
