@@ -1,0 +1,2 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_cicdoo_profiler_run_admin,cicdoo.profiler.run admin,model_cicdoo_profiler_run,base.group_system,1,1,1,1
