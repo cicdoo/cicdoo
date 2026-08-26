@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_web_scraper_run_admin,web.scraper.run admin,model_web_scraper_run,base.group_system,1,1,1,1
+access_web_scraper_page_admin,web.scraper.page admin,model_web_scraper_page,base.group_system,1,1,1,1

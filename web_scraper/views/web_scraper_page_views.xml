@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_web_scraper_page_list" model="ir.ui.view">
+        <field name="name">web.scraper.page.list</field>
+        <field name="model">web.scraper.page</field>
+        <field name="arch" type="xml">
+            <list string="Scraper Pages" default_order="id asc">
+                <field name="run_id"/>
+                <field name="url"/>
+                <field name="state"
+                       decoration-success="state == 'fetched'"
+                       decoration-danger="state == 'failed'"
+                       decoration-muted="state in ('pending', 'skipped')"
+                       widget="badge"/>
+                <field name="http_status"/>
+                <field name="content_type"/>
+                <field name="title"/>
+                <field name="depth"/>
+                <field name="fetched_at"/>
+                <field name="skip_reason"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_web_scraper_page_form" model="ir.ui.view">
+        <field name="name">web.scraper.page.form</field>
+        <field name="model">web.scraper.page</field>
+        <field name="arch" type="xml">
+            <form string="Scraper Page">
+                <sheet>
+                    <div class="oe_title">
+                        <h1><field name="url" readonly="1"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="run_id" readonly="1"/>
+                            <field name="state" widget="badge"/>
+                            <field name="http_status"/>
+                            <field name="content_type"/>
+                            <field name="depth"/>
+                            <field name="parent_url"/>
+                        </group>
+                        <group>
+                            <field name="fetched_at"/>
+                            <field name="attachment_id"/>
+                            <field name="skip_reason"/>
+                            <field name="error_message"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Title &amp; Text">
+                            <field name="title"/>
+                            <field name="text_content" nolabel="1"/>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_web_scraper_page_search" model="ir.ui.view">
+        <field name="name">web.scraper.page.search</field>
+        <field name="model">web.scraper.page</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="url"/>
+                <field name="run_id"/>
+                <filter name="fetched" string="Fetched" domain="[('state', '=', 'fetched')]"/>
+                <filter name="failed" string="Failed" domain="[('state', '=', 'failed')]"/>
+                <filter name="skipped" string="Skipped" domain="[('state', '=', 'skipped')]"/>
+                <separator/>
+                <filter name="group_run" string="Run" context="{'group_by': 'run_id'}"/>
+                <filter name="group_state" string="State" context="{'group_by': 'state'}"/>
+                <filter name="group_content_type" string="Content Type" context="{'group_by': 'content_type'}"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_web_scraper_page" model="ir.actions.act_window">
+        <field name="name">Scraper Pages</field>
+        <field name="res_model">web.scraper.page</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

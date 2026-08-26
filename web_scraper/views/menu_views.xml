@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_web_scraper_root"
+              name="Web Scraper"
+              sequence="100"/>
+    <menuitem id="menu_web_scraper_run"
+              name="Runs"
+              parent="menu_web_scraper_root"
+              action="action_web_scraper_run"
+              sequence="10"/>
+    <menuitem id="menu_web_scraper_page"
+              name="Pages"
+              parent="menu_web_scraper_root"
+              action="action_web_scraper_page"
+              sequence="20"/>
+</odoo>
