@@ -1,6 +1,9 @@
 import ipaddress
+import itertools
+import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -36,6 +39,12 @@ ASSET_EXTENSIONS = {
 }
 
 TEXT_CONTENT_TYPES = {'text/html', 'text/plain'}
+
+DOM_TEXT_MIN_CHARS = 200          # below this, the DOM is treated as a JS-rendered shell
+MIN_JSON_STRING_LEN = 20          # ignore short JSON leaves (ids, class names, slugs)
+MAX_JSON_ISLAND_SCRIPT_BYTES = 5 * 1024 * 1024
+MAX_JSON_ISLAND_LINKS = 300
+JSON_LINK_PATH_RE = re.compile(r'^/[A-Za-z0-9][\w\-./~%]*$')
 
 
 class ScraperBlockedHost(Exception):
@@ -336,6 +345,55 @@ class WebScraperRun(models.Model):
             _logger.info('Could not fetch/parse robots.txt for run %s, defaulting to allow-all', self.id, exc_info=True)
             return None
 
+    def _extract_json_island(self, soup, base_url):
+        """Recover text/links from a JSON data island (e.g. Next.js __NEXT_DATA__).
+
+        Some sites ship their real content and navigation as JSON inside a
+        <script type="application/json"> tag, meant to be rendered client-side
+        by JavaScript. This module does not execute JavaScript, so on such
+        pages the DOM itself is a near-empty shell. Walking that JSON recovers
+        both the page text and same-domain links without a headless browser.
+        """
+        self.ensure_one()
+        texts = []
+        links = set()
+
+        def walk(node, depth):
+            if depth > 25 or len(links) >= MAX_JSON_ISLAND_LINKS:
+                return
+            if isinstance(node, dict):
+                for value in node.values():
+                    walk(value, depth + 1)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item, depth + 1)
+            elif isinstance(node, str):
+                if ' ' in node and len(node) >= MIN_JSON_STRING_LEN:
+                    texts.append(node)
+                if len(links) < MAX_JSON_ISLAND_LINKS:
+                    candidate = None
+                    if JSON_LINK_PATH_RE.match(node):
+                        candidate = urljoin(base_url, node)
+                    elif node.startswith('http://') or node.startswith('https://'):
+                        candidate = node
+                    if candidate:
+                        link = self._normalize_url(candidate)
+                        link_parsed = urlparse(link)
+                        if link_parsed.scheme in ('http', 'https') and self._same_domain(link_parsed.netloc):
+                            links.add(link)
+
+        for script in soup.find_all('script', attrs={'type': 'application/json'}):
+            raw = script.string
+            if not raw or len(raw.encode('utf-8', errors='ignore')) > MAX_JSON_ISLAND_SCRIPT_BYTES:
+                continue
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            walk(data, 0)
+
+        return ' '.join(texts), links
+
     def _crawl(self):
         Page = self.env['web.scraper.page']
         max_page_bytes = int(self.env['ir.config_parameter'].sudo().get_param(
@@ -446,14 +504,21 @@ class WebScraperRun(models.Model):
         if content_type == 'text/html':
             soup = BeautifulSoup(bytes(body), 'lxml')
             vals['title'] = soup.title.get_text(strip=True) if soup.title else False
-            vals['text_content'] = soup.get_text(separator=' ', strip=True)
+
+            dom_text = soup.get_text(separator=' ', strip=True)
+            json_text, json_links = ('', set())
+            if len(dom_text) < DOM_TEXT_MIN_CHARS:
+                json_text, json_links = self._extract_json_island(soup, final_url)
+
+            vals['text_content'] = (dom_text + '\n\n' + json_text).strip() if json_text else dom_text
+            vals['extraction_method'] = 'json_island' if json_text else 'dom'
 
             if not (self.max_depth and page.depth + 1 > self.max_depth):
-                for a in soup.find_all('a', href=True):
+                dom_links = (self._normalize_url(a['href'], base=final_url) for a in soup.find_all('a', href=True))
+                for link in itertools.chain(dom_links, json_links):
                     if self.max_pages and len(known_urls) >= self.max_pages:
                         max_pages_hit = True
                         break
-                    link = self._normalize_url(a['href'], base=final_url)
                     link_parsed = urlparse(link)
                     if link_parsed.scheme not in ('http', 'https'):
                         continue

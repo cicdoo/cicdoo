@@ -24,6 +24,13 @@ class WebScraperPage(models.Model):
     )
     http_status = fields.Integer(string='HTTP Status')
     content_type = fields.Char()
+    extraction_method = fields.Selection(
+        [('dom', 'DOM Text'), ('json_island', 'DOM + JSON Data Island')],
+        default='dom',
+        help="How text_content was derived. 'JSON Data Island' means the visible "
+             "HTML was near-empty (a JS-rendered shell) and content/links were "
+             "recovered from an embedded <script type=\"application/json\"> blob.",
+    )
     title = fields.Char()
     text_content = fields.Text(string='Extracted Text')
     attachment_id = fields.Many2one('ir.attachment', string='Raw Body', ondelete='set null')

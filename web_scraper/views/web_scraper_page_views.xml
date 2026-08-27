@@ -14,6 +14,7 @@
                        widget="badge"/>
                 <field name="http_status"/>
                 <field name="content_type"/>
+                <field name="extraction_method" widget="badge"/>
                 <field name="title"/>
                 <field name="depth"/>
                 <field name="fetched_at"/>
@@ -37,6 +38,7 @@
                             <field name="state" widget="badge"/>
                             <field name="http_status"/>
                             <field name="content_type"/>
+                            <field name="extraction_method"/>
                             <field name="depth"/>
                             <field name="parent_url"/>
                         </group>
@@ -72,6 +74,7 @@
                 <filter name="group_run" string="Run" context="{'group_by': 'run_id'}"/>
                 <filter name="group_state" string="State" context="{'group_by': 'state'}"/>
                 <filter name="group_content_type" string="Content Type" context="{'group_by': 'content_type'}"/>
+                <filter name="group_extraction_method" string="Extraction Method" context="{'group_by': 'extraction_method'}"/>
             </search>
         </field>
     </record>
