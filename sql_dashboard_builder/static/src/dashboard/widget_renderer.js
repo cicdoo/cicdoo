@@ -3,10 +3,11 @@
 import { loadBundle } from "@web/core/assets";
 import { getColor } from "@web/core/colors/colors";
 import { formatFloat, formatPercentage } from "@web/views/fields/formatters";
-import { Component, onWillStart, onWillUpdateProps, useEffect, useRef } from "@odoo/owl";
+import { Component, onWillStart, onWillUpdateProps, useEffect, useRef, useState } from "@odoo/owl";
 
 const CHARTJS_TYPES = ["bar", "line", "pie"];
 const D3_TYPES = ["d3_bar", "d3_treemap", "d3_line", "d3_donut", "d3_hbar"];
+const CSV_FORMULA_PREFIXES = ["=", "+", "-", "@"];
 
 export class SqlDashboardWidgetRenderer extends Component {
     static template = "sql_dashboard_builder.WidgetRenderer";
@@ -18,6 +19,7 @@ export class SqlDashboardWidgetRenderer extends Component {
         this.canvasRef = useRef("canvas");
         this.d3Ref = useRef("d3container");
         this.chart = null;
+        this.tableState = useState({ page: 1, pageSize: 25 });
         onWillStart(() => {
             const proms = [];
             if (this.isChart()) {
@@ -44,6 +46,8 @@ export class SqlDashboardWidgetRenderer extends Component {
                     this.renderChart();
                 } else if (this.isD3()) {
                     this.renderD3();
+                } else if (this.props.widget.widget_type === "table") {
+                    this.tableState.page = 1;
                 }
                 return () => this.chart && this.chart.destroy();
             },
@@ -76,6 +80,99 @@ export class SqlDashboardWidgetRenderer extends Component {
             return formatFloat(value, { digits: [69, 2] });
         }
         return formatFloat(value, { digits: [69, 2] });
+    }
+
+    get tableRows() {
+        return (this.props.widget.data && this.props.widget.data.rows) || [];
+    }
+
+    get pageCount() {
+        return Math.max(1, Math.ceil(this.tableRows.length / this.tableState.pageSize));
+    }
+
+    get pagedRows() {
+        const start = (this.tableState.page - 1) * this.tableState.pageSize;
+        return this.tableRows.slice(start, start + this.tableState.pageSize);
+    }
+
+    setPage(page) {
+        this.tableState.page = Math.min(Math.max(page, 1), this.pageCount);
+    }
+
+    changePageSize(ev) {
+        this.tableState.pageSize = parseInt(ev.target.value, 10);
+        this.tableState.page = 1;
+    }
+
+    _csvCell(value) {
+        let text = value === null || value === undefined || value === false ? "" : String(value);
+        if (CSV_FORMULA_PREFIXES.includes(text[0])) {
+            text = "'" + text;
+        }
+        if (/[",\n]/.test(text)) {
+            text = '"' + text.replace(/"/g, '""') + '"';
+        }
+        return text;
+    }
+
+    exportCsv() {
+        const columns = (this.props.widget.data && this.props.widget.data.columns) || [];
+        const rows = this.tableRows;
+        const lines = [columns.map((col) => this._csvCell(col.label)).join(",")];
+        for (const row of rows) {
+            lines.push(columns.map((col) => this._csvCell(row[col.key])).join(","));
+        }
+        const csv = lines.join("\r\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${this.props.widget.title || "table"}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+    }
+
+    printTable() {
+        const columns = (this.props.widget.data && this.props.widget.data.columns) || [];
+        const rows = this.tableRows;
+        const escapeHtml = (value) => {
+            const text = value === null || value === undefined || value === false ? "" : String(value);
+            return text
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;");
+        };
+        const headerHtml = columns.map((col) => `<th>${escapeHtml(col.label)}</th>`).join("");
+        const rowsHtml = rows
+            .map(
+                (row) =>
+                    `<tr>${columns.map((col) => `<td>${escapeHtml(row[col.key])}</td>`).join("")}</tr>`
+            )
+            .join("");
+        const win = window.open("", "_blank");
+        if (!win) {
+            return;
+        }
+        win.document.write(`<!DOCTYPE html>
+<html>
+<head>
+<title>${escapeHtml(this.props.widget.title)}</title>
+<style>
+    body { font-family: sans-serif; padding: 16px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; font-size: 12px; }
+    th { background: #f5f5f5; }
+</style>
+</head>
+<body>
+<h3>${escapeHtml(this.props.widget.title)}</h3>
+<table><thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody></table>
+</body>
+</html>`);
+        win.document.close();
+        win.onload = () => win.print();
     }
 
     renderChart() {

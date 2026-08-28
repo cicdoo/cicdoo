@@ -44,6 +44,22 @@
     .o_sql_dashboard_kpi {
         padding: 24px 0;
     }
+
+    .o_sql_dashboard_table_toolbar {
+        display: flex;
+        justify-content: flex-end;
+        gap: 4px;
+        margin-bottom: 4px;
+    }
+
+    .o_sql_dashboard_table_pager {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 4px;
+        font-size: 0.85em;
+        color: $text-muted;
+    }
 }
 
 .o_sql_dashboard_public {

@@ -13,6 +13,12 @@
                     </div>
                 </t>
                 <t t-elif="props.widget.widget_type == 'table'">
+                    <div t-if="tableRows.length" class="o_sql_dashboard_table_toolbar">
+                        <button class="btn btn-sm btn-link fa fa-download"
+                                t-on-click="exportCsv" title="Export CSV"> Export CSV</button>
+                        <button class="btn btn-sm btn-link fa fa-print"
+                                t-on-click="printTable" title="Print"> Print</button>
+                    </div>
                     <div class="table-responsive">
                         <table class="table table-sm table-hover mb-0">
                             <thead>
@@ -23,13 +29,27 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr t-foreach="props.widget.data.rows or []" t-as="row" t-key="row_index">
+                                <tr t-foreach="pagedRows" t-as="row" t-key="row_index">
                                     <td t-foreach="props.widget.data.columns or []" t-as="col" t-key="col.key">
                                         <t t-esc="row[col.key]"/>
                                     </td>
                                 </tr>
                             </tbody>
                         </table>
+                    </div>
+                    <div t-if="pageCount > 1" class="o_sql_dashboard_table_pager">
+                        <select class="form-select form-select-sm w-auto" t-on-change="changePageSize">
+                            <option value="25" t-att-selected="tableState.pageSize === 25">25</option>
+                            <option value="50" t-att-selected="tableState.pageSize === 50">50</option>
+                            <option value="100" t-att-selected="tableState.pageSize === 100">100</option>
+                        </select>
+                        <button class="btn btn-sm btn-link"
+                                t-att-disabled="tableState.page &lt;= 1"
+                                t-on-click="() => this.setPage(tableState.page - 1)">‹ Prev</button>
+                        <span>Page <t t-esc="tableState.page"/> of <t t-esc="pageCount"/> (<t t-esc="tableRows.length"/> rows)</span>
+                        <button class="btn btn-sm btn-link"
+                                t-att-disabled="tableState.page &gt;= pageCount"
+                                t-on-click="() => this.setPage(tableState.page + 1)">Next ›</button>
                     </div>
                 </t>
                 <t t-elif="props.widget.widget_type == 'kpi'">
