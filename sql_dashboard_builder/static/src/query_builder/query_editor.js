@@ -21,6 +21,7 @@ export class QueryEditorField extends Component {
         this.notification = useService("notification");
         this.state = useState({
             fields: [],
+            fieldFilter: "",
             dragFieldName: null,
             previewColumns: null,
             previewRows: null,
@@ -82,7 +83,18 @@ export class QueryEditorField extends Component {
         return field ? field.label : name;
     }
 
+    get filteredFields() {
+        const term = this.state.fieldFilter.trim().toLowerCase();
+        if (!term) {
+            return this.state.fields;
+        }
+        return this.state.fields.filter(
+            (f) => f.label.toLowerCase().includes(term) || f.name.toLowerCase().includes(term)
+        );
+    }
+
     async loadFields() {
+        this.state.fieldFilter = "";
         if (!this.modelName) {
             this.state.fields = [];
             return;

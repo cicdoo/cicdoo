@@ -30,8 +30,12 @@
                     <div class="row">
                         <div class="col-3">
                             <h6>Fields</h6>
+                            <input type="text" class="form-control form-control-sm mb-2 o_sql_field_search"
+                                   placeholder="Search fields..."
+                                   t-model="state.fieldFilter"/>
                             <div class="o_sql_field_list border rounded p-2">
-                                <div t-foreach="state.fields" t-as="field" t-key="field.name"
+                                <div t-if="!filteredFields.length" class="text-muted small">No fields match.</div>
+                                <div t-foreach="filteredFields" t-as="field" t-key="field.name"
                                      class="o_sql_field_chip badge text-bg-light border mb-1 me-1"
                                      draggable="true"
                                      t-on-dragstart="(ev) => this.onDragStart(field, ev)">
