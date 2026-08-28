@@ -5,6 +5,9 @@ import { getColor } from "@web/core/colors/colors";
 import { formatFloat, formatPercentage } from "@web/views/fields/formatters";
 import { Component, onWillStart, onWillUpdateProps, useEffect, useRef } from "@odoo/owl";
 
+const CHARTJS_TYPES = ["bar", "line", "pie"];
+const D3_TYPES = ["d3_bar", "d3_treemap"];
+
 export class SqlDashboardWidgetRenderer extends Component {
     static template = "sql_dashboard_builder.WidgetRenderer";
     static props = {
@@ -13,26 +16,52 @@ export class SqlDashboardWidgetRenderer extends Component {
 
     setup() {
         this.canvasRef = useRef("canvas");
+        this.d3Ref = useRef("d3container");
         this.chart = null;
-        onWillStart(() => this.isChart() && loadBundle("web.chartjs_lib"));
-        onWillUpdateProps((nextProps) => {
-            if (this.isChart(nextProps.widget)) {
-                loadBundle("web.chartjs_lib");
+        onWillStart(() => {
+            const proms = [];
+            if (this.isChart()) {
+                proms.push(loadBundle("web.chartjs_lib"));
             }
+            if (this.isD3()) {
+                proms.push(loadBundle("sql_dashboard_builder.d3_lib"));
+            }
+            return Promise.all(proms);
+        });
+        onWillUpdateProps((nextProps) => {
+            const proms = [];
+            if (this.isChart(nextProps.widget)) {
+                proms.push(loadBundle("web.chartjs_lib"));
+            }
+            if (this.isD3(nextProps.widget)) {
+                proms.push(loadBundle("sql_dashboard_builder.d3_lib"));
+            }
+            return Promise.all(proms);
         });
         useEffect(
             () => {
                 if (this.isChart()) {
                     this.renderChart();
+                } else if (this.isD3()) {
+                    this.renderD3();
                 }
                 return () => this.chart && this.chart.destroy();
             },
-            () => [this.canvasRef.el, JSON.stringify(this.props.widget.data)]
+            () => [
+                this.canvasRef.el,
+                this.d3Ref.el,
+                this.props.widget.widget_type,
+                JSON.stringify(this.props.widget.data),
+            ]
         );
     }
 
     isChart(widget = this.props.widget) {
-        return ["bar", "line", "pie"].includes(widget.widget_type);
+        return CHARTJS_TYPES.includes(widget.widget_type);
+    }
+
+    isD3(widget = this.props.widget) {
+        return D3_TYPES.includes(widget.widget_type);
     }
 
     get kpiDisplayValue() {
@@ -77,5 +106,128 @@ export class SqlDashboardWidgetRenderer extends Component {
                 plugins: { legend: { display: widget_type === "pie" || datasets.length > 1 } },
             },
         });
+    }
+
+    renderD3() {
+        const el = this.d3Ref.el;
+        if (!el || typeof d3 === "undefined") {
+            return;
+        }
+        d3.select(el).selectAll("*").remove();
+        const { widget_type, data } = this.props.widget;
+        const labels = data.labels || [];
+        const datasets = data.datasets || [];
+        if (!labels.length || !datasets.length) {
+            d3.select(el)
+                .append("div")
+                .attr("class", "text-muted text-center pt-4")
+                .text("No data");
+            return;
+        }
+        if (widget_type === "d3_bar") {
+            this.renderD3Bar(el, { labels, datasets });
+        } else if (widget_type === "d3_treemap") {
+            this.renderD3Treemap(el, { labels, datasets });
+        }
+    }
+
+    renderD3Bar(el, { labels, datasets }) {
+        const width = el.clientWidth || 300;
+        const height = el.clientHeight || 220;
+        const margin = { top: 10, right: 10, bottom: 30, left: 40 };
+        const strLabels = labels.map((l) => (l === false || l === null ? "" : String(l)));
+
+        const svg = d3.select(el).append("svg")
+            .attr("viewBox", `0 0 ${width} ${height}`)
+            .attr("preserveAspectRatio", "xMidYMid meet");
+
+        const x0 = d3.scaleBand()
+            .domain(strLabels)
+            .range([margin.left, width - margin.right])
+            .paddingInner(0.2);
+        const x1 = d3.scaleBand()
+            .domain(datasets.map((ds, i) => i))
+            .range([0, x0.bandwidth()])
+            .padding(0.05);
+        const maxValue = d3.max(datasets.flatMap((ds) => ds.data.map((v) => v || 0))) || 0;
+        const y = d3.scaleLinear()
+            .domain([0, maxValue]).nice()
+            .range([height - margin.bottom, margin.top]);
+
+        svg.append("g")
+            .attr("transform", `translate(0, ${height - margin.bottom})`)
+            .call(d3.axisBottom(x0).tickSizeOuter(0))
+            .selectAll("text")
+            .style("font-size", "10px");
+        svg.append("g")
+            .attr("transform", `translate(${margin.left}, 0)`)
+            .call(d3.axisLeft(y).ticks(5));
+
+        const groups = svg.selectAll(".o_sql_d3_bar_group")
+            .data(strLabels)
+            .join("g")
+            .attr("class", "o_sql_d3_bar_group")
+            .attr("transform", (label) => `translate(${x0(label)}, 0)`);
+
+        datasets.forEach((ds, dsIndex) => {
+            const color = getColor(dsIndex);
+            groups.append("rect")
+                .attr("x", () => x1(dsIndex))
+                .attr("y", (label, i) => y(ds.data[i] || 0))
+                .attr("width", x1.bandwidth())
+                .attr("height", (label, i) => y(0) - y(ds.data[i] || 0))
+                .attr("fill", color)
+                .append("title")
+                .text((label, i) => `${ds.label}: ${ds.data[i]}`);
+        });
+    }
+
+    renderD3Treemap(el, { labels, datasets }) {
+        const width = el.clientWidth || 300;
+        const height = el.clientHeight || 220;
+        const values = datasets[0].data;
+        const leaves = labels
+            .map((label, i) => ({
+                name: label === false || label === null ? "" : String(label),
+                value: values[i] || 0,
+            }))
+            .filter((leaf) => leaf.value > 0);
+
+        if (!leaves.length) {
+            d3.select(el)
+                .append("div")
+                .attr("class", "text-muted text-center pt-4")
+                .text("No data");
+            return;
+        }
+
+        const root = d3.hierarchy({ children: leaves }).sum((d) => d.value);
+        d3.treemap().size([width, height]).paddingInner(2)(root);
+
+        const svg = d3.select(el).append("svg")
+            .attr("viewBox", `0 0 ${width} ${height}`)
+            .attr("preserveAspectRatio", "xMidYMid meet");
+
+        const nodes = svg.selectAll(".o_sql_d3_treemap_leaf")
+            .data(root.leaves())
+            .join("g")
+            .attr("class", "o_sql_d3_treemap_leaf")
+            .attr("transform", (d) => `translate(${d.x0}, ${d.y0})`);
+
+        nodes.append("rect")
+            .attr("width", (d) => Math.max(0, d.x1 - d.x0))
+            .attr("height", (d) => Math.max(0, d.y1 - d.y0))
+            .attr("fill", (d, i) => getColor(i))
+            .append("title")
+            .text((d) => `${d.data.name}: ${d.data.value}`);
+
+        nodes
+            .filter((d) => d.x1 - d.x0 > 40 && d.y1 - d.y0 > 20)
+            .append("text")
+            .attr("x", 4)
+            .attr("y", 14)
+            .attr("fill", "#fff")
+            .style("font-size", "11px")
+            .text((d) => d.data.name);
     }
 }

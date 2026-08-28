@@ -43,23 +43,25 @@
                                 </option>
                             </select>
                         </div>
-                        <div>
-                            <label class="form-label">Measures</label>
-                            <div class="o_sql_dashboard_measure_list d-flex flex-column gap-1">
-                                <div t-foreach="measureColumns" t-as="c" t-key="c.key" class="form-check">
-                                    <input type="checkbox" class="form-check-input"
-                                           t-att-id="'measure_' + c.key"
-                                           t-att-checked="state.measureKeys.includes(c.key)"
-                                           t-on-change="(ev) => this.onToggleMeasure(c.key, ev)"/>
-                                    <label class="form-check-label" t-att-for="'measure_' + c.key">
-                                        <t t-esc="c.label"/>
-                                    </label>
+                        <t t-if="state.widgetType !== 'd3_treemap'">
+                            <div>
+                                <label class="form-label">Measures</label>
+                                <div class="o_sql_dashboard_measure_list d-flex flex-column gap-1">
+                                    <div t-foreach="measureColumns" t-as="c" t-key="c.key" class="form-check">
+                                        <input type="checkbox" class="form-check-input"
+                                               t-att-id="'measure_' + c.key"
+                                               t-att-checked="state.measureKeys.includes(c.key)"
+                                               t-on-change="(ev) => this.onToggleMeasure(c.key, ev)"/>
+                                        <label class="form-check-label" t-att-for="'measure_' + c.key">
+                                            <t t-esc="c.label"/>
+                                        </label>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
+                        </t>
                     </t>
 
-                    <t t-if="state.widgetType === 'kpi'">
+                    <t t-if="state.widgetType === 'kpi' or state.widgetType === 'd3_treemap'">
                         <div>
                             <label class="form-label">Measure</label>
                             <select class="form-select" t-on-change="onChangeKpiMeasure">
@@ -70,15 +72,17 @@
                                 </option>
                             </select>
                         </div>
-                        <div>
-                            <label class="form-label">Format</label>
-                            <select class="form-select" t-on-change="onChangeKpiFormat">
-                                <option t-foreach="kpiFormats" t-as="f" t-key="f[0]" t-att-value="f[0]"
-                                        t-att-selected="f[0] === state.kpiFormat">
-                                    <t t-esc="f[1]"/>
-                                </option>
-                            </select>
-                        </div>
+                        <t t-if="state.widgetType === 'kpi'">
+                            <div>
+                                <label class="form-label">Format</label>
+                                <select class="form-select" t-on-change="onChangeKpiFormat">
+                                    <option t-foreach="kpiFormats" t-as="f" t-key="f[0]" t-att-value="f[0]"
+                                            t-att-selected="f[0] === state.kpiFormat">
+                                        <t t-esc="f[1]"/>
+                                    </option>
+                                </select>
+                            </div>
+                        </t>
                     </t>
 
                     <div>

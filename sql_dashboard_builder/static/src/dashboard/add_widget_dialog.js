@@ -57,6 +57,8 @@ export class AddWidgetDialog extends Component {
             ["bar", _t("Bar Chart")],
             ["line", _t("Line Chart")],
             ["pie", _t("Pie Chart")],
+            ["d3_bar", _t("Bar Chart (D3.js)")],
+            ["d3_treemap", _t("Treemap (D3.js)")],
         ];
     }
 
@@ -83,7 +85,7 @@ export class AddWidgetDialog extends Component {
     }
 
     get isChart() {
-        return ["bar", "line", "pie"].includes(this.state.widgetType);
+        return ["bar", "line", "pie", "d3_bar", "d3_treemap"].includes(this.state.widgetType);
     }
 
     async loadColumns(queryId) {
@@ -151,6 +153,12 @@ export class AddWidgetDialog extends Component {
                 kpi_format: this.state.kpiFormat,
             };
         }
+        if (this.state.widgetType === "d3_treemap") {
+            return {
+                x_field: this.state.xField,
+                measures: this.state.measureKeys.slice(0, 1),
+            };
+        }
         return {
             x_field: this.state.xField,
             measures: this.state.measureKeys,
@@ -177,7 +185,7 @@ export class AddWidgetDialog extends Component {
             vals.dashboard_id = this.props.dashboardId;
             [widgetId] = await this.orm.create("sql.dashboard.widget", [vals]);
         }
-        const [payload] = await this.orm.call("sql.dashboard.widget", "get_widget_payload", [
+        const payload = await this.orm.call("sql.dashboard.widget", "get_widget_payload", [
             [widgetId],
         ]);
         if (this.props.editWidgetId) {
