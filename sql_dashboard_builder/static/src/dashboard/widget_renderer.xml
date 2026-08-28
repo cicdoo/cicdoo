@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="sql_dashboard_builder.WidgetRenderer">
+        <div class="o_sql_dashboard_widget card h-100">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span class="fw-bold text-truncate" t-esc="props.widget.title"/>
+            </div>
+            <div class="card-body o_sql_dashboard_widget_body">
+                <t t-if="props.widget.data and props.widget.data.error">
+                    <div class="alert alert-danger mb-0" role="alert">
+                        <t t-esc="props.widget.data.error"/>
+                    </div>
+                </t>
+                <t t-elif="props.widget.widget_type == 'table'">
+                    <div class="table-responsive">
+                        <table class="table table-sm table-hover mb-0">
+                            <thead>
+                                <tr>
+                                    <th t-foreach="props.widget.data.columns or []" t-as="col" t-key="col.key">
+                                        <t t-esc="col.label"/>
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr t-foreach="props.widget.data.rows or []" t-as="row" t-key="row_index">
+                                    <td t-foreach="props.widget.data.columns or []" t-as="col" t-key="col.key">
+                                        <t t-esc="row[col.key]"/>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </t>
+                <t t-elif="props.widget.widget_type == 'kpi'">
+                    <div class="o_sql_dashboard_kpi text-center">
+                        <div class="o_sql_dashboard_kpi_value display-5 fw-bold" t-esc="kpiDisplayValue"/>
+                        <div class="o_sql_dashboard_kpi_label text-muted" t-esc="props.widget.data.label"/>
+                    </div>
+                </t>
+                <t t-else="">
+                    <div class="o_sql_dashboard_chart_wrapper">
+                        <canvas t-ref="canvas"/>
+                    </div>
+                </t>
+            </div>
+        </div>
+    </t>
+
+</templates>

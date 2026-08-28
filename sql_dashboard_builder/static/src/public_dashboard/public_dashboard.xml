@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="sql_dashboard_builder.PublicDashboard">
+        <div class="o_sql_dashboard_action">
+            <h2 t-if="state.name" t-esc="state.name" class="mb-3"/>
+            <div t-if="state.error" class="alert alert-danger" t-esc="state.error"/>
+            <t t-if="state.loaded and !state.error">
+                <div class="o_sql_dashboard_columns"
+                     t-attf-style="grid-template-columns: repeat({{state.columns.length}}, minmax(0, 1fr));">
+                    <div t-foreach="state.columns" t-as="column" t-key="column_index"
+                         class="o_sql_dashboard_column">
+                        <div t-foreach="column" t-as="widget" t-key="widget.id"
+                             t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{widget.size}}">
+                            <SqlDashboardWidgetRenderer widget="widget"/>
+                        </div>
+                    </div>
+                </div>
+            </t>
+        </div>
+    </t>
+
+</templates>

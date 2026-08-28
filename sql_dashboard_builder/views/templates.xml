@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="public_dashboard_layout" name="Public SQL Dashboard">
+        <t t-call="web.frontend_layout">
+            <t t-set="pageName" t-value="'o_sql_dashboard_public'"/>
+            <t t-set="no_footer" t-value="True"/>
+            <div class="container-fluid py-3">
+                <div id="sql_dashboard_public_root" t-att-data-props="json.dumps(props)"/>
+            </div>
+        </t>
+    </template>
+</odoo>

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_sql_report_query_list" model="ir.ui.view">
+        <field name="name">sql.report.query.list</field>
+        <field name="model">sql.report.query</field>
+        <field name="arch" type="xml">
+            <list string="SQL Reports">
+                <field name="name"/>
+                <field name="query_mode" widget="badge"/>
+                <field name="model_id"/>
+                <field name="last_run_at"/>
+                <field name="last_run_row_count"/>
+                <field name="last_run_error" optional="hide"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_sql_report_query_search" model="ir.ui.view">
+        <field name="name">sql.report.query.search</field>
+        <field name="model">sql.report.query</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="model_id"/>
+                <filter name="builder_mode" string="Visual Builder" domain="[('query_mode', '=', 'builder')]"/>
+                <filter name="sql_mode" string="Raw SQL" domain="[('query_mode', '=', 'sql')]"/>
+                <separator/>
+                <filter name="failed" string="Last Run Failed" domain="[('last_run_error', '!=', False)]"/>
+                <separator/>
+                <filter name="group_model" string="Model" context="{'group_by': 'model_id'}"/>
+            </search>
+        </field>
+    </record>
+
+    <record id="view_sql_report_query_form" model="ir.ui.view">
+        <field name="name">sql.report.query.form</field>
+        <field name="model">sql.report.query</field>
+        <field name="arch" type="xml">
+            <form string="SQL Report">
+                <sheet>
+                    <div class="oe_title">
+                        <h1><field name="name" placeholder="Report name"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="query_mode" widget="radio" options="{'horizontal': true}"/>
+                            <field name="model_id" invisible="query_mode != 'builder'"
+                                   required="query_mode == 'builder'"
+                                   options="{'no_create': True}"/>
+                        </group>
+                        <group>
+                            <field name="group_ids" widget="many2many_tags"
+                                   placeholder="Visible to all SQL Report users"/>
+                            <field name="last_run_at" readonly="1"/>
+                            <field name="last_run_duration" readonly="1"/>
+                            <field name="last_run_row_count" readonly="1"/>
+                        </group>
+                    </group>
+                    <group string="Error" invisible="not last_run_error">
+                        <field name="last_run_error" nolabel="1" readonly="1"/>
+                    </group>
+                    <field name="description" placeholder="Description (optional)"/>
+                    <notebook>
+                        <page string="Query">
+                            <field name="model_name" invisible="1"/>
+                            <field name="sql_text" invisible="1"/>
+                            <field name="builder_spec" widget="sql_query_builder" nolabel="1"/>
+                        </page>
+                        <page string="Output Columns">
+                            <field name="column_ids" readonly="1">
+                                <list editable="bottom" create="0" delete="0">
+                                    <field name="name"/>
+                                    <field name="label"/>
+                                    <field name="field_type"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_sql_report_query" model="ir.actions.act_window">
+        <field name="name">SQL Reports</field>
+        <field name="res_model">sql.report.query</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Create your first SQL report
+            </p>
+            <p>
+                Use the visual drag-and-drop builder, or write raw SQL if you're a
+                SQL Report Manager.
+            </p>
+        </field>
+    </record>
+</odoo>

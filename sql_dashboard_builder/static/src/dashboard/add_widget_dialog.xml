@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="sql_dashboard_builder.AddWidgetDialog">
+        <Dialog title="title" size="'md'">
+            <div class="o_sql_dashboard_add_widget d-flex flex-column gap-2">
+                <div t-if="!state.queries.length" class="alert alert-warning mb-0">
+                    Create a SQL Report first.
+                </div>
+                <t t-else="">
+                    <div>
+                        <label class="form-label">Report</label>
+                        <select class="form-select" t-on-change="onChangeQuery">
+                            <option t-foreach="state.queries" t-as="q" t-key="q.id" t-att-value="q.id">
+                                <t t-esc="q.name"/>
+                            </option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Widget Type</label>
+                        <select class="form-select" t-on-change="onChangeWidgetType">
+                            <option t-foreach="widgetTypes" t-as="wt" t-key="wt[0]" t-att-value="wt[0]">
+                                <t t-esc="wt[1]"/>
+                            </option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Column</label>
+                        <select class="form-select" t-on-change="onChangeColumn">
+                            <option t-foreach="columnChoices" t-as="c" t-key="c" t-att-value="c">
+                                Column <t t-esc="c + 1"/>
+                            </option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="form-label">Size</label>
+                        <select class="form-select" t-on-change="onChangeSize">
+                            <option value="s">Small</option>
+                            <option value="m" selected="selected">Medium</option>
+                            <option value="l">Large</option>
+                            <option value="full">Full Width</option>
+                        </select>
+                    </div>
+                </t>
+            </div>
+            <t t-set-slot="footer">
+                <button class="btn btn-primary" t-on-click="onConfirm" t-att-disabled="!state.queries.length">
+                    Add
+                </button>
+                <button class="btn btn-secondary" t-on-click="() => this.props.close()">
+                    Cancel
+                </button>
+            </t>
+        </Dialog>
+    </t>
+
+</templates>

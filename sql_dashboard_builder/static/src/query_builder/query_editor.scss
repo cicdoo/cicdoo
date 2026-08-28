@@ -1,0 +1,17 @@
+.o_sql_query_editor {
+    .o_sql_field_chip {
+        cursor: grab;
+        user-select: none;
+    }
+
+    .o_sql_dropzone {
+        min-height: 60px;
+        background-color: var(--o-view-background-color, #fff);
+    }
+
+    .o_sql_text_editor {
+        width: 100%;
+        min-height: 260px;
+        resize: vertical;
+    }
+}

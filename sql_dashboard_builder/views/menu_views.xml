@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_sql_dashboard_root"
+              name="SQL Dashboards"
+              sequence="90"
+              groups="group_sql_report_user"/>
+    <menuitem id="menu_sql_dashboard_dashboards"
+              name="Dashboards"
+              parent="menu_sql_dashboard_root"
+              action="action_sql_dashboard"
+              sequence="10"/>
+    <menuitem id="menu_sql_dashboard_reports"
+              name="Reports"
+              parent="menu_sql_dashboard_root"
+              action="action_sql_report_query"
+              sequence="20"/>
+    <menuitem id="menu_sql_dashboard_shares"
+              name="Shares"
+              parent="menu_sql_dashboard_root"
+              action="action_sql_dashboard_share"
+              sequence="30"/>
+</odoo>

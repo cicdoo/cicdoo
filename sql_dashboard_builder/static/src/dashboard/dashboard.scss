@@ -1,0 +1,43 @@
+.o_sql_dashboard_action {
+    overflow: auto;
+    padding: 16px;
+
+    .o_sql_dashboard_columns {
+        display: grid;
+        gap: 16px;
+        align-items: start;
+    }
+
+    .o_sql_dashboard_column {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-height: 60px;
+    }
+}
+
+.o_sql_dashboard_widget {
+    &.o_sql_dashboard_size_s { min-height: 180px; }
+    &.o_sql_dashboard_size_m { min-height: 280px; }
+    &.o_sql_dashboard_size_l { min-height: 400px; }
+    &.o_sql_dashboard_size_full { min-height: 280px; grid-column: 1 / -1; }
+
+    cursor: grab;
+
+    .o_sql_dashboard_widget_body {
+        overflow: auto;
+    }
+
+    .o_sql_dashboard_chart_wrapper {
+        position: relative;
+        height: 220px;
+    }
+
+    .o_sql_dashboard_kpi {
+        padding: 24px 0;
+    }
+}
+
+.o_sql_dashboard_public {
+    padding: 16px;
+}

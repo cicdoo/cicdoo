@@ -1,0 +1,7 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_sql_report_query_user,sql.report.query user,model_sql_report_query,group_sql_report_user,1,1,1,1
+access_sql_report_query_column_user,sql.report.query.column user,model_sql_report_query_column,group_sql_report_user,1,0,0,0
+access_sql_dashboard_dashboard_user,sql.dashboard.dashboard user,model_sql_dashboard_dashboard,group_sql_report_user,1,1,1,1
+access_sql_dashboard_widget_user,sql.dashboard.widget user,model_sql_dashboard_widget,group_sql_report_user,1,1,1,1
+access_sql_dashboard_share_user,sql.dashboard.share user,model_sql_dashboard_share,group_sql_report_user,1,1,1,1
+access_ir_model_sql_report_user,ir.model read for sql report user,base.model_ir_model,group_sql_report_user,1,0,0,0

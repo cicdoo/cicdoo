@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_sql_dashboard_list" model="ir.ui.view">
+        <field name="name">sql.dashboard.dashboard.list</field>
+        <field name="model">sql.dashboard.dashboard</field>
+        <field name="arch" type="xml">
+            <list string="Dashboards">
+                <field name="name"/>
+                <field name="column_count"/>
+                <field name="share_count"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_sql_dashboard_form" model="ir.ui.view">
+        <field name="name">sql.dashboard.dashboard.form</field>
+        <field name="model">sql.dashboard.dashboard</field>
+        <field name="arch" type="xml">
+            <form string="Dashboard">
+                <header>
+                    <button name="action_open_dashboard" type="object" string="Open Dashboard"
+                            class="oe_highlight"/>
+                </header>
+                <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_view_shares" type="object"
+                                class="oe_stat_button" icon="fa-share-alt">
+                            <field name="share_count" widget="statinfo" string="Shares"/>
+                        </button>
+                    </div>
+                    <div class="oe_title">
+                        <h1><field name="name" placeholder="Dashboard name"/></h1>
+                    </div>
+                    <group>
+                        <field name="column_count"/>
+                        <field name="group_ids" widget="many2many_tags"
+                               placeholder="Visible to all SQL Report users"/>
+                    </group>
+                    <notebook>
+                        <page string="Widgets">
+                            <field name="widget_ids">
+                                <list editable="bottom">
+                                    <field name="query_id"/>
+                                    <field name="title" placeholder="Uses query name if empty"/>
+                                    <field name="widget_type"/>
+                                    <field name="column_index"/>
+                                    <field name="sequence" widget="handle"/>
+                                    <field name="size"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_sql_dashboard" model="ir.actions.act_window">
+        <field name="name">Dashboards</field>
+        <field name="res_model">sql.dashboard.dashboard</field>
+        <field name="view_mode">list,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Create your first dashboard
+            </p>
+            <p>
+                Add report widgets and arrange them by dragging, then share a
+                snapshot link with anyone.
+            </p>
+        </field>
+    </record>
+</odoo>

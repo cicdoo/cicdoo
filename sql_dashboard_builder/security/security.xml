@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="module_category_sql_dashboards" model="ir.module.category">
+        <field name="name">SQL Dashboards</field>
+        <field name="sequence">50</field>
+    </record>
+
+    <record id="group_sql_report_user" model="res.groups">
+        <field name="name">SQL Report User</field>
+        <field name="category_id" ref="module_category_sql_dashboards"/>
+        <field name="comment">Can build reports with the visual drag-and-drop query builder, and
+            build/share dashboards from reports they can access.</field>
+    </record>
+
+    <record id="group_sql_report_manager" model="res.groups">
+        <field name="name">SQL Report Manager</field>
+        <field name="category_id" ref="module_category_sql_dashboards"/>
+        <field name="implied_ids" eval="[(4, ref('group_sql_report_user'))]"/>
+        <field name="comment">Can additionally write raw read-only SQL SELECT queries.</field>
+    </record>
+</odoo>

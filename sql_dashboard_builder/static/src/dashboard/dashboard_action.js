@@ -1,0 +1,143 @@
+/** @odoo-module **/
+
+import { _t } from "@web/core/l10n/translation";
+import { registry } from "@web/core/registry";
+import { Layout } from "@web/search/layout";
+import { useService } from "@web/core/utils/hooks";
+import { useSortable } from "@web/core/utils/sortable_owl";
+import { Component, onWillStart, useRef, useState } from "@odoo/owl";
+import { SqlDashboardWidgetRenderer } from "./widget_renderer";
+import { AddWidgetDialog } from "./add_widget_dialog";
+
+export class SqlDashboardAction extends Component {
+    static template = "sql_dashboard_builder.DashboardAction";
+    static components = { SqlDashboardWidgetRenderer, Layout };
+    static props = {
+        action: Object,
+        actionId: { type: Number, optional: true },
+        className: { type: String, optional: true },
+    };
+
+    setup() {
+        this.orm = useService("orm");
+        this.dialog = useService("dialog");
+        this.dashboardId = this.props.action.params && this.props.action.params.dashboard_id;
+        this.state = useState({
+            name: "",
+            columnCount: 2,
+            columns: [],
+            loaded: false,
+        });
+
+        onWillStart(() => this.loadDashboard());
+
+        this.rootRef = useRef("root");
+        useSortable({
+            ref: this.rootRef,
+            elements: ".o_sql_dashboard_widget",
+            handle: ".card-header",
+            cursor: "move",
+            groups: ".o_sql_dashboard_column",
+            connectGroups: true,
+            onDrop: ({ element, previous, parent }) => {
+                const fromColIdx = parseInt(element.parentElement.dataset.idx, 10);
+                const fromIdx = parseInt(element.dataset.idx, 10);
+                const toColIdx = parseInt(parent.dataset.idx, 10);
+                const toIdx = previous ? parseInt(previous.dataset.idx, 10) + 1 : 0;
+                this.moveWidget(fromColIdx, fromIdx, toColIdx, toIdx);
+            },
+        });
+    }
+
+    async loadDashboard() {
+        if (!this.dashboardId) {
+            return;
+        }
+        const data = await this.orm.call("sql.dashboard.dashboard", "get_dashboard_data", [
+            this.dashboardId,
+        ]);
+        this.state.name = data.name;
+        this.state.columnCount = data.column_count || 1;
+        this.buildColumns(data.widgets);
+        this.state.loaded = true;
+        if (this.env.config && this.env.config.setDisplayName) {
+            this.env.config.setDisplayName(data.name);
+        }
+    }
+
+    buildColumns(widgets) {
+        const columns = Array.from({ length: this.state.columnCount }, () => []);
+        for (const w of widgets) {
+            const idx = Math.min(Math.max(w.column_index, 0), columns.length - 1);
+            columns[idx].push(w);
+        }
+        this.state.columns = columns;
+    }
+
+    moveWidget(fromColIdx, fromIdx, toColIdx, toIdx) {
+        const fromCol = this.state.columns[fromColIdx];
+        const widget = fromCol[fromIdx];
+        if (!widget) {
+            return;
+        }
+        if (fromColIdx === toColIdx) {
+            if (fromIdx === toIdx) {
+                return;
+            }
+            fromCol.splice(fromIdx, 1);
+            const insertAt = fromIdx < toIdx ? toIdx - 1 : toIdx;
+            fromCol.splice(insertAt, 0, widget);
+        } else {
+            fromCol.splice(fromIdx, 1);
+            this.state.columns[toColIdx].splice(toIdx, 0, widget);
+        }
+        this.persistLayout();
+    }
+
+    persistLayout() {
+        this.state.columns.forEach((col, colIdx) => {
+            col.forEach((w, seq) => {
+                w.column_index = colIdx;
+                w.sequence = seq;
+                this.orm.write("sql.dashboard.widget", [w.id], {
+                    column_index: colIdx,
+                    sequence: seq,
+                });
+            });
+        });
+    }
+
+    async setWidgetSize(widget, ev) {
+        const size = ev.target.value;
+        widget.size = size;
+        await this.orm.write("sql.dashboard.widget", [widget.id], { size });
+    }
+
+    async removeWidget(colIdx, idx) {
+        const widget = this.state.columns[colIdx][idx];
+        this.state.columns[colIdx].splice(idx, 1);
+        await this.orm.unlink("sql.dashboard.widget", [widget.id]);
+    }
+
+    async refreshWidget(colIdx, idx) {
+        const widget = this.state.columns[colIdx][idx];
+        widget.data = await this.orm.call("sql.dashboard.widget", "get_widget_data", [widget.id]);
+    }
+
+    openAddWidget() {
+        this.dialog.add(AddWidgetDialog, {
+            dashboardId: this.dashboardId,
+            columnCount: this.state.columnCount,
+            onAdded: (widget) => {
+                const idx = Math.min(Math.max(widget.column_index, 0), this.state.columns.length - 1);
+                this.state.columns[idx].push(widget);
+            },
+        });
+    }
+
+    get sizeLabel() {
+        return _t("Size");
+    }
+}
+
+registry.category("actions").add("sql_dashboard.dashboard", SqlDashboardAction);

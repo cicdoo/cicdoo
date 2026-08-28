@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="sql_report_query_rule_user" model="ir.rule">
+        <field name="name">SQL Report Query: visible to allowed groups</field>
+        <field name="model_id" ref="model_sql_report_query"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_user'))]"/>
+        <field name="domain_force">['|', ('group_ids', '=', False), ('group_ids', 'in', user.groups_id.ids)]</field>
+    </record>
+
+    <record id="sql_report_query_rule_manager" model="ir.rule">
+        <field name="name">SQL Report Query: managers see all</field>
+        <field name="model_id" ref="model_sql_report_query"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_manager'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+
+    <record id="sql_dashboard_rule_user" model="ir.rule">
+        <field name="name">SQL Dashboard: visible to allowed groups</field>
+        <field name="model_id" ref="model_sql_dashboard_dashboard"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_user'))]"/>
+        <field name="domain_force">['|', ('group_ids', '=', False), ('group_ids', 'in', user.groups_id.ids)]</field>
+    </record>
+
+    <record id="sql_dashboard_rule_manager" model="ir.rule">
+        <field name="name">SQL Dashboard: managers see all</field>
+        <field name="model_id" ref="model_sql_dashboard_dashboard"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_manager'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+
+    <record id="sql_dashboard_widget_rule_user" model="ir.rule">
+        <field name="name">SQL Dashboard Widget: follows dashboard visibility</field>
+        <field name="model_id" ref="model_sql_dashboard_widget"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_user'))]"/>
+        <field name="domain_force">['|', ('dashboard_id.group_ids', '=', False), ('dashboard_id.group_ids', 'in', user.groups_id.ids)]</field>
+    </record>
+
+    <record id="sql_dashboard_widget_rule_manager" model="ir.rule">
+        <field name="name">SQL Dashboard Widget: managers see all</field>
+        <field name="model_id" ref="model_sql_dashboard_widget"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_manager'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+
+    <record id="sql_dashboard_share_rule_user" model="ir.rule">
+        <field name="name">SQL Dashboard Share: follows dashboard visibility</field>
+        <field name="model_id" ref="model_sql_dashboard_share"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_user'))]"/>
+        <field name="domain_force">['|', ('dashboard_id.group_ids', '=', False), ('dashboard_id.group_ids', 'in', user.groups_id.ids)]</field>
+    </record>
+
+    <record id="sql_dashboard_share_rule_manager" model="ir.rule">
+        <field name="name">SQL Dashboard Share: managers see all</field>
+        <field name="model_id" ref="model_sql_dashboard_share"/>
+        <field name="groups" eval="[(4, ref('group_sql_report_manager'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+</odoo>

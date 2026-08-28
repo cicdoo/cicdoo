@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="sql_dashboard_builder.DashboardAction">
+        <Layout className="'o_sql_dashboard_action h-100'" display="{}">
+            <t t-set-slot="control-panel-create-button">
+                <button class="btn btn-primary" t-on-click="openAddWidget">
+                    Add Widget
+                </button>
+            </t>
+            <div t-ref="root">
+                <t t-if="state.loaded">
+                    <div class="o_sql_dashboard_columns"
+                         t-attf-style="grid-template-columns: repeat({{state.columnCount}}, minmax(0, 1fr));">
+                        <div t-foreach="state.columns" t-as="column" t-key="column_index"
+                             class="o_sql_dashboard_column" t-att-data-idx="column_index">
+                            <div t-foreach="column" t-as="widget" t-key="widget.id"
+                                 t-att-data-idx="widget_index"
+                                 t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{widget.size}}">
+                                <div class="o_sql_dashboard_widget_toolbar d-flex justify-content-end gap-1 px-2 pt-1">
+                                    <select class="form-select form-select-sm w-auto"
+                                            t-on-change="(ev) => this.setWidgetSize(widget, ev)">
+                                        <option value="s" t-att-selected="widget.size === 's'">S</option>
+                                        <option value="m" t-att-selected="widget.size === 'm'">M</option>
+                                        <option value="l" t-att-selected="widget.size === 'l'">L</option>
+                                        <option value="full" t-att-selected="widget.size === 'full'">Full</option>
+                                    </select>
+                                    <button class="btn btn-sm btn-link fa fa-refresh"
+                                            t-on-click="() => this.refreshWidget(column_index, widget_index)"
+                                            title="Refresh"/>
+                                    <button class="btn btn-sm btn-link fa fa-trash-o text-danger"
+                                            t-on-click="() => this.removeWidget(column_index, widget_index)"
+                                            title="Remove"/>
+                                </div>
+                                <SqlDashboardWidgetRenderer widget="widget"/>
+                            </div>
+                        </div>
+                    </div>
+                </t>
+            </div>
+        </Layout>
+    </t>
+
+</templates>
