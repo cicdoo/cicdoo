@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+
+    <!-- ================= Queries ================= -->
+
+    <record id="query_sales_by_state" model="sql.report.query">
+        <field name="name">Sales by Status</field>
+        <field name="query_mode">builder</field>
+        <field name="model_id" ref="sale.model_sale_order"/>
+        <field name="builder_spec" eval="{
+            'rows': ['state'],
+            'measures': [{'field': 'amount_total', 'agg': 'sum', 'label': 'Total'}],
+        }"/>
+    </record>
+
+    <record id="query_sales_by_salesperson" model="sql.report.query">
+        <field name="name">Sales by Salesperson</field>
+        <field name="query_mode">builder</field>
+        <field name="model_id" ref="sale.model_sale_order"/>
+        <field name="builder_spec" eval="{
+            'rows': ['user_id'],
+            'measures': [{'field': 'amount_total', 'agg': 'sum', 'label': 'Total'}],
+        }"/>
+    </record>
+
+    <record id="query_monthly_sales_trend" model="sql.report.query">
+        <field name="name">Monthly Sales Trend</field>
+        <field name="query_mode">builder</field>
+        <field name="model_id" ref="sale.model_sale_order"/>
+        <field name="builder_spec" eval="{
+            'rows': ['date_order'],
+            'measures': [{'field': 'amount_total', 'agg': 'sum', 'label': 'Total'}],
+        }"/>
+    </record>
+
+    <record id="query_total_invoiced" model="sql.report.query">
+        <field name="name">Total Invoiced</field>
+        <field name="query_mode">builder</field>
+        <field name="model_id" ref="account.model_account_move"/>
+        <field name="builder_spec" eval="{
+            'measures': [{'field': 'amount_total', 'agg': 'sum', 'label': 'Total Invoiced'}],
+            'filters': [
+                {'field': 'move_type', 'operator': '=', 'value': 'out_invoice'},
+                {'field': 'state', 'operator': '=', 'value': 'posted'},
+            ],
+        }"/>
+    </record>
+
+    <record id="query_open_invoices" model="sql.report.query">
+        <field name="name">Open Invoices</field>
+        <field name="query_mode">builder</field>
+        <field name="model_id" ref="account.model_account_move"/>
+        <field name="builder_spec" eval="{
+            'rows': ['partner_id', 'invoice_date_due'],
+            'measures': [{'field': 'amount_residual', 'agg': 'sum', 'label': 'Amount Due'}],
+            'filters': [
+                {'field': 'payment_state', 'operator': '!=', 'value': 'paid'},
+                {'field': 'move_type', 'operator': '=', 'value': 'out_invoice'},
+                {'field': 'state', 'operator': '=', 'value': 'posted'},
+            ],
+        }"/>
+    </record>
+
+    <!-- ================= Dashboards ================= -->
+
+    <record id="dashboard_sales_overview" model="sql.dashboard.dashboard">
+        <field name="name">Sales Overview</field>
+        <field name="column_count">2</field>
+    </record>
+
+    <record id="dashboard_accounting_overview" model="sql.dashboard.dashboard">
+        <field name="name">Accounting Overview</field>
+        <field name="column_count">2</field>
+    </record>
+
+    <!-- ================= Widgets ================= -->
+
+    <record id="widget_sales_by_salesperson" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_sales_by_salesperson"/>
+        <field name="widget_type">bar</field>
+        <field name="column_index">0</field>
+        <field name="sequence">10</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'user_id', 'measures': ['m0']}"/>
+    </record>
+
+    <record id="widget_sales_by_state" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_sales_by_state"/>
+        <field name="widget_type">pie</field>
+        <field name="column_index">0</field>
+        <field name="sequence">20</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'state', 'measures': ['m0']}"/>
+    </record>
+
+    <record id="widget_monthly_sales_trend" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_monthly_sales_trend"/>
+        <field name="widget_type">line</field>
+        <field name="column_index">1</field>
+        <field name="sequence">10</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'date_order', 'measures': ['m0']}"/>
+    </record>
+
+    <record id="widget_total_invoiced" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_accounting_overview"/>
+        <field name="query_id" ref="query_total_invoiced"/>
+        <field name="widget_type">kpi</field>
+        <field name="column_index">0</field>
+        <field name="sequence">10</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'measures': ['m0'], 'kpi_format': 'currency'}"/>
+    </record>
+
+    <record id="widget_open_invoices" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_accounting_overview"/>
+        <field name="query_id" ref="query_open_invoices"/>
+        <field name="widget_type">table</field>
+        <field name="column_index">1</field>
+        <field name="sequence">10</field>
+        <field name="size">m</field>
+        <field name="config" eval="{}"/>
+    </record>
+
+</odoo>

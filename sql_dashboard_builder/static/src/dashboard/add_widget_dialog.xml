@@ -11,23 +11,81 @@
                     <div>
                         <label class="form-label">Report</label>
                         <select class="form-select" t-on-change="onChangeQuery">
-                            <option t-foreach="state.queries" t-as="q" t-key="q.id" t-att-value="q.id">
+                            <option t-foreach="state.queries" t-as="q" t-key="q.id" t-att-value="q.id"
+                                    t-att-selected="q.id === state.queryId">
                                 <t t-esc="q.name"/>
                             </option>
                         </select>
                     </div>
                     <div>
+                        <label class="form-label">Title</label>
+                        <input type="text" class="form-control" t-att-value="state.title"
+                               t-on-change="onChangeTitle"/>
+                    </div>
+                    <div>
                         <label class="form-label">Widget Type</label>
                         <select class="form-select" t-on-change="onChangeWidgetType">
-                            <option t-foreach="widgetTypes" t-as="wt" t-key="wt[0]" t-att-value="wt[0]">
+                            <option t-foreach="widgetTypes" t-as="wt" t-key="wt[0]" t-att-value="wt[0]"
+                                    t-att-selected="wt[0] === state.widgetType">
                                 <t t-esc="wt[1]"/>
                             </option>
                         </select>
                     </div>
+
+                    <t t-if="isChart">
+                        <div>
+                            <label class="form-label">X-Axis / Group</label>
+                            <select class="form-select" t-on-change="onChangeXField">
+                                <option value="">-</option>
+                                <option t-foreach="dimensionColumns" t-as="c" t-key="c.key" t-att-value="c.key"
+                                        t-att-selected="c.key === state.xField">
+                                    <t t-esc="c.label"/>
+                                </option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Measures</label>
+                            <div class="o_sql_dashboard_measure_list d-flex flex-column gap-1">
+                                <div t-foreach="measureColumns" t-as="c" t-key="c.key" class="form-check">
+                                    <input type="checkbox" class="form-check-input"
+                                           t-att-id="'measure_' + c.key"
+                                           t-att-checked="state.measureKeys.includes(c.key)"
+                                           t-on-change="(ev) => this.onToggleMeasure(c.key, ev)"/>
+                                    <label class="form-check-label" t-att-for="'measure_' + c.key">
+                                        <t t-esc="c.label"/>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </t>
+
+                    <t t-if="state.widgetType === 'kpi'">
+                        <div>
+                            <label class="form-label">Measure</label>
+                            <select class="form-select" t-on-change="onChangeKpiMeasure">
+                                <option value="">-</option>
+                                <option t-foreach="measureColumns" t-as="c" t-key="c.key" t-att-value="c.key"
+                                        t-att-selected="state.measureKeys[0] === c.key">
+                                    <t t-esc="c.label"/>
+                                </option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Format</label>
+                            <select class="form-select" t-on-change="onChangeKpiFormat">
+                                <option t-foreach="kpiFormats" t-as="f" t-key="f[0]" t-att-value="f[0]"
+                                        t-att-selected="f[0] === state.kpiFormat">
+                                    <t t-esc="f[1]"/>
+                                </option>
+                            </select>
+                        </div>
+                    </t>
+
                     <div>
                         <label class="form-label">Column</label>
                         <select class="form-select" t-on-change="onChangeColumn">
-                            <option t-foreach="columnChoices" t-as="c" t-key="c" t-att-value="c">
+                            <option t-foreach="columnChoices" t-as="c" t-key="c" t-att-value="c"
+                                    t-att-selected="c === state.columnIndex">
                                 Column <t t-esc="c + 1"/>
                             </option>
                         </select>
@@ -35,17 +93,17 @@
                     <div>
                         <label class="form-label">Size</label>
                         <select class="form-select" t-on-change="onChangeSize">
-                            <option value="s">Small</option>
-                            <option value="m" selected="selected">Medium</option>
-                            <option value="l">Large</option>
-                            <option value="full">Full Width</option>
+                            <option value="s" t-att-selected="state.size === 's'">Small</option>
+                            <option value="m" t-att-selected="state.size === 'm'">Medium</option>
+                            <option value="l" t-att-selected="state.size === 'l'">Large</option>
+                            <option value="full" t-att-selected="state.size === 'full'">Full Width</option>
                         </select>
                     </div>
                 </t>
             </div>
             <t t-set-slot="footer">
                 <button class="btn btn-primary" t-on-click="onConfirm" t-att-disabled="!state.queries.length">
-                    Add
+                    Save
                 </button>
                 <button class="btn btn-secondary" t-on-click="() => this.props.close()">
                     Cancel

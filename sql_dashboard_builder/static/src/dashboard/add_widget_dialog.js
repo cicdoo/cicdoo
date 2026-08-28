@@ -12,18 +12,28 @@ export class AddWidgetDialog extends Component {
         close: Function,
         dashboardId: Number,
         columnCount: Number,
-        onAdded: Function,
+        onAdded: { type: Function, optional: true },
+        onSaved: { type: Function, optional: true },
+        editWidgetId: { type: Number, optional: true },
+        initial: { type: Object, optional: true },
     };
 
     setup() {
         this.orm = useService("orm");
-        this.title = _t("Add Widget");
+        this.title = this.props.editWidgetId ? _t("Edit Widget") : _t("Add Widget");
+        const initial = this.props.initial || {};
+        const config = initial.config || {};
         this.state = useState({
             queries: [],
-            queryId: null,
-            widgetType: "table",
-            columnIndex: 0,
-            size: "m",
+            queryId: initial.query_id || null,
+            widgetType: initial.widget_type || "table",
+            columnIndex: initial.column_index || 0,
+            size: initial.size || "m",
+            title: initial.title || "",
+            columns: [],
+            xField: config.x_field || null,
+            measureKeys: config.measures ? [...config.measures] : [],
+            kpiFormat: config.kpi_format || "number",
         });
         onWillStart(async () => {
             this.state.queries = await this.orm.searchRead(
@@ -31,8 +41,11 @@ export class AddWidgetDialog extends Component {
                 [],
                 ["id", "name"]
             );
-            if (this.state.queries.length) {
+            if (!this.state.queryId && this.state.queries.length) {
                 this.state.queryId = this.state.queries[0].id;
+            }
+            if (this.state.queryId) {
+                await this.loadColumns(this.state.queryId);
             }
         });
     }
@@ -47,12 +60,48 @@ export class AddWidgetDialog extends Component {
         ];
     }
 
+    get kpiFormats() {
+        return [
+            ["number", _t("Number")],
+            ["currency", _t("Currency")],
+            ["percent", _t("Percent")],
+        ];
+    }
+
     get columnChoices() {
         return Array.from({ length: this.props.columnCount }, (_, i) => i);
     }
 
-    onChangeQuery(ev) {
+    get measureColumns() {
+        const measures = this.state.columns.filter((c) => c.type === "measure");
+        return measures.length ? measures : this.state.columns;
+    }
+
+    get dimensionColumns() {
+        const dims = this.state.columns.filter((c) => c.type !== "measure");
+        return dims.length ? dims : this.state.columns;
+    }
+
+    get isChart() {
+        return ["bar", "line", "pie"].includes(this.state.widgetType);
+    }
+
+    async loadColumns(queryId) {
+        try {
+            const data = await this.orm.call("sql.report.query", "get_preview_data", [
+                [queryId],
+            ], { limit: 1 });
+            this.state.columns = data.columns || [];
+        } catch {
+            this.state.columns = [];
+        }
+    }
+
+    async onChangeQuery(ev) {
         this.state.queryId = parseInt(ev.target.value, 10);
+        this.state.xField = null;
+        this.state.measureKeys = [];
+        await this.loadColumns(this.state.queryId);
     }
 
     onChangeWidgetType(ev) {
@@ -67,23 +116,75 @@ export class AddWidgetDialog extends Component {
         this.state.size = ev.target.value;
     }
 
+    onChangeTitle(ev) {
+        this.state.title = ev.target.value;
+    }
+
+    onChangeXField(ev) {
+        this.state.xField = ev.target.value || null;
+    }
+
+    onChangeKpiMeasure(ev) {
+        this.state.measureKeys = ev.target.value ? [ev.target.value] : [];
+    }
+
+    onChangeKpiFormat(ev) {
+        this.state.kpiFormat = ev.target.value;
+    }
+
+    onToggleMeasure(key, ev) {
+        const checked = ev.target.checked;
+        if (checked && !this.state.measureKeys.includes(key)) {
+            this.state.measureKeys.push(key);
+        } else if (!checked) {
+            this.state.measureKeys = this.state.measureKeys.filter((k) => k !== key);
+        }
+    }
+
+    buildConfig() {
+        if (this.state.widgetType === "table") {
+            return {};
+        }
+        if (this.state.widgetType === "kpi") {
+            return {
+                measures: this.state.measureKeys.slice(0, 1),
+                kpi_format: this.state.kpiFormat,
+            };
+        }
+        return {
+            x_field: this.state.xField,
+            measures: this.state.measureKeys,
+        };
+    }
+
     async onConfirm() {
         if (!this.state.queryId) {
             return;
         }
-        const [widgetId] = await this.orm.create("sql.dashboard.widget", [
-            {
-                dashboard_id: this.props.dashboardId,
-                query_id: this.state.queryId,
-                widget_type: this.state.widgetType,
-                column_index: this.state.columnIndex,
-                size: this.state.size,
-            },
-        ]);
+        const vals = {
+            query_id: this.state.queryId,
+            widget_type: this.state.widgetType,
+            column_index: this.state.columnIndex,
+            size: this.state.size,
+            title: this.state.title || false,
+            config: this.buildConfig(),
+        };
+        let widgetId;
+        if (this.props.editWidgetId) {
+            widgetId = this.props.editWidgetId;
+            await this.orm.write("sql.dashboard.widget", [widgetId], vals);
+        } else {
+            vals.dashboard_id = this.props.dashboardId;
+            [widgetId] = await this.orm.create("sql.dashboard.widget", [vals]);
+        }
         const [payload] = await this.orm.call("sql.dashboard.widget", "get_widget_payload", [
             [widgetId],
         ]);
-        this.props.onAdded(payload);
+        if (this.props.editWidgetId) {
+            this.props.onSaved(payload);
+        } else {
+            this.props.onAdded(payload);
+        }
         this.props.close();
     }
 }

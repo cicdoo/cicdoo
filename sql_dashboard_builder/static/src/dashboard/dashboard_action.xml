@@ -25,6 +25,9 @@
                                         <option value="l" t-att-selected="widget.size === 'l'">L</option>
                                         <option value="full" t-att-selected="widget.size === 'full'">Full</option>
                                     </select>
+                                    <button class="btn btn-sm btn-link fa fa-pencil"
+                                            t-on-click="() => this.editWidget(column_index, widget_index)"
+                                            title="Edit"/>
                                     <button class="btn btn-sm btn-link fa fa-refresh"
                                             t-on-click="() => this.refreshWidget(column_index, widget_index)"
                                             title="Refresh"/>

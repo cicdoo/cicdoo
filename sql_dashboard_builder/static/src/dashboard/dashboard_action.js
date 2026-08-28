@@ -135,6 +135,25 @@ export class SqlDashboardAction extends Component {
         });
     }
 
+    async editWidget(colIdx, idx) {
+        const widget = this.state.columns[colIdx][idx];
+        const [initial] = await this.orm.read("sql.dashboard.widget", [widget.id], [
+            "query_id", "widget_type", "column_index", "size", "config", "title",
+        ]);
+        initial.query_id = initial.query_id && initial.query_id[0];
+        this.dialog.add(AddWidgetDialog, {
+            dashboardId: this.dashboardId,
+            columnCount: this.state.columnCount,
+            editWidgetId: widget.id,
+            initial,
+            onSaved: (payload) => {
+                this.state.columns[colIdx].splice(idx, 1);
+                const newIdx = Math.min(Math.max(payload.column_index, 0), this.state.columns.length - 1);
+                this.state.columns[newIdx].splice(payload.sequence, 0, payload);
+            },
+        });
+    }
+
     get sizeLabel() {
         return _t("Size");
     }
