@@ -43,7 +43,7 @@
                                 </option>
                             </select>
                         </div>
-                        <t t-if="state.widgetType !== 'd3_treemap'">
+                        <t t-if="state.widgetType !== 'd3_treemap' and state.widgetType !== 'd3_donut'">
                             <div>
                                 <label class="form-label">Measures</label>
                                 <div class="o_sql_dashboard_measure_list d-flex flex-column gap-1">
@@ -61,7 +61,7 @@
                         </t>
                     </t>
 
-                    <t t-if="state.widgetType === 'kpi' or state.widgetType === 'd3_treemap'">
+                    <t t-if="state.widgetType === 'kpi' or state.widgetType === 'd3_treemap' or state.widgetType === 'd3_donut'">
                         <div>
                             <label class="form-label">Measure</label>
                             <select class="form-select" t-on-change="onChangeKpiMeasure">

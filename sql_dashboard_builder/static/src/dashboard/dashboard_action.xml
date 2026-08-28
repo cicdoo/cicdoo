@@ -9,7 +9,13 @@
                 </button>
             </t>
             <div t-ref="root">
-                <t t-if="state.loaded">
+                <t t-if="!this.dashboardId">
+                    <div class="alert alert-warning m-3">
+                        This dashboard link is missing its dashboard reference. Please reopen it
+                        from the Dashboards list.
+                    </div>
+                </t>
+                <t t-elif="state.loaded">
                     <div class="o_sql_dashboard_columns"
                          t-attf-style="grid-template-columns: repeat({{state.columnCount}}, minmax(0, 1fr));">
                         <div t-foreach="state.columns" t-as="column" t-key="column_index"

@@ -16,12 +16,14 @@ export class SqlDashboardAction extends Component {
         action: Object,
         actionId: { type: Number, optional: true },
         className: { type: String, optional: true },
+        updateActionState: { type: Function, optional: true },
     };
 
     setup() {
         this.orm = useService("orm");
         this.dialog = useService("dialog");
         this.dashboardId = this.props.action.params && this.props.action.params.dashboard_id;
+        this.props.updateActionState?.({ dashboard_id: this.dashboardId });
         this.state = useState({
             name: "",
             columnCount: 2,

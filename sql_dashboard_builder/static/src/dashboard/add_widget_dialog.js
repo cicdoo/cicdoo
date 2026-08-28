@@ -59,6 +59,9 @@ export class AddWidgetDialog extends Component {
             ["pie", _t("Pie Chart")],
             ["d3_bar", _t("Bar Chart (D3.js)")],
             ["d3_treemap", _t("Treemap (D3.js)")],
+            ["d3_line", _t("Line Chart (D3.js)")],
+            ["d3_donut", _t("Donut Chart (D3.js)")],
+            ["d3_hbar", _t("Bar Chart Horizontal (D3.js)")],
         ];
     }
 
@@ -85,7 +88,9 @@ export class AddWidgetDialog extends Component {
     }
 
     get isChart() {
-        return ["bar", "line", "pie", "d3_bar", "d3_treemap"].includes(this.state.widgetType);
+        return [
+            "bar", "line", "pie", "d3_bar", "d3_treemap", "d3_line", "d3_donut", "d3_hbar",
+        ].includes(this.state.widgetType);
     }
 
     async loadColumns(queryId) {
@@ -153,7 +158,7 @@ export class AddWidgetDialog extends Component {
                 kpi_format: this.state.kpiFormat,
             };
         }
-        if (this.state.widgetType === "d3_treemap") {
+        if (this.state.widgetType === "d3_treemap" || this.state.widgetType === "d3_donut") {
             return {
                 x_field: this.state.xField,
                 measures: this.state.measureKeys.slice(0, 1),

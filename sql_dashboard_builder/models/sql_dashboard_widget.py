@@ -24,6 +24,9 @@ class SqlDashboardWidget(models.Model):
         ('pie', 'Pie Chart'),
         ('d3_bar', 'Bar Chart (D3.js)'),
         ('d3_treemap', 'Treemap (D3.js)'),
+        ('d3_line', 'Line Chart (D3.js)'),
+        ('d3_donut', 'Donut Chart (D3.js)'),
+        ('d3_hbar', 'Bar Chart Horizontal (D3.js)'),
     ], required=True, default='table')
     column_index = fields.Integer(default=0)
     sequence = fields.Integer(default=10)

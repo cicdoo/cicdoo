@@ -125,6 +125,36 @@
         <field name="config" eval="{'x_field': 'state', 'measures': ['m0']}"/>
     </record>
 
+    <record id="widget_monthly_sales_trend_d3_line" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_monthly_sales_trend"/>
+        <field name="widget_type">d3_line</field>
+        <field name="column_index">1</field>
+        <field name="sequence">40</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'date_order', 'measures': ['m0']}"/>
+    </record>
+
+    <record id="widget_sales_by_state_d3_donut" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_sales_by_state"/>
+        <field name="widget_type">d3_donut</field>
+        <field name="column_index">0</field>
+        <field name="sequence">30</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'state', 'measures': ['m0']}"/>
+    </record>
+
+    <record id="widget_sales_by_salesperson_d3_hbar" model="sql.dashboard.widget">
+        <field name="dashboard_id" ref="dashboard_sales_overview"/>
+        <field name="query_id" ref="query_sales_by_salesperson"/>
+        <field name="widget_type">d3_hbar</field>
+        <field name="column_index">0</field>
+        <field name="sequence">40</field>
+        <field name="size">m</field>
+        <field name="config" eval="{'x_field': 'user_id', 'measures': ['m0']}"/>
+    </record>
+
     <record id="widget_total_invoiced" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_accounting_overview"/>
         <field name="query_id" ref="query_total_invoiced"/>
