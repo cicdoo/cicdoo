@@ -7,6 +7,9 @@
                 <button class="btn btn-primary" t-on-click="openAddWidget">
                     Add Widget
                 </button>
+                <button class="btn btn-secondary ms-1" t-on-click="openShares">
+                    <i class="fa fa-share-alt me-1"/>Share
+                </button>
             </t>
             <div t-ref="root">
                 <t t-if="!this.dashboardId">

@@ -1,5 +1,7 @@
+import datetime
 import logging
 import uuid
+from decimal import Decimal
 
 from werkzeug.exceptions import Forbidden
 
@@ -7,6 +9,24 @@ from odoo import api, fields, models, _
 from odoo.tools import consteq
 
 _logger = logging.getLogger(__name__)
+
+
+def _json_safe(value):
+    """Recursively coerce query-result values (date/datetime/Decimal, as returned
+    by read_group() or raw SQL) into types the plain json.dumps used by the Json
+    field's cache converter can handle. RPC responses already do this for the
+    live dashboard, but snapshot_data storage does not."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, datetime.datetime):
+        return fields.Datetime.to_string(value)
+    if isinstance(value, datetime.date):
+        return fields.Date.to_string(value)
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
 
 
 class SqlDashboardShare(models.Model):
@@ -29,6 +49,12 @@ class SqlDashboardShare(models.Model):
                 share.get_base_url(), share.id, share.access_token,
             )
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        shares = super().create(vals_list)
+        shares.action_refresh_snapshot()
+        return shares
+
     def _check_share_access(self, token):
         """Constant-time token check + expiry/active check. Raises Forbidden on failure."""
         self.ensure_one()
@@ -44,7 +70,7 @@ class SqlDashboardShare(models.Model):
             for widget in dashboard.widget_ids.sorted(lambda w: (w.column_index, w.sequence)):
                 widget_as_owner = widget.with_user(share.create_uid)
                 try:
-                    data = widget_as_owner.get_widget_data()
+                    data = _json_safe(widget_as_owner.get_widget_data())
                 except Exception as e:
                     _logger.warning("Share %s: widget %s failed to refresh: %s", share.id, widget.id, e)
                     data = {'error': str(e)}

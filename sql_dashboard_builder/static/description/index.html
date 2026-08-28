@@ -1,0 +1,137 @@
+<section class="oe_container">
+    <div class="oe_row oe_spaced" style="text-align:center; margin-bottom: 24px;">
+        <img src="icon.png" width="128" height="128" alt="SQL Dashboard Builder icon"/>
+        <h1>SQL Dashboard Builder</h1>
+        <h3 class="oe_slogan">
+            Drag-and-drop SQL reports and multi-dashboard builder with sharable snapshots
+        </h3>
+    </div>
+
+    <div class="oe_row oe_spaced">
+        <p>
+            Build reports on any model with a pivot-style drag-and-drop field builder
+            (Rows / Columns / Measures / Filters) &mdash; no SQL knowledge needed &mdash;
+            or write raw, read-only SQL <code>SELECT</code> statements if you belong to
+            the "SQL Report Manager" group. Arrange report widgets on any number of
+            dashboards, in a configurable 1-4 column layout, by dragging them around.
+            Publish a frozen, token-protected public link so anyone &mdash; including
+            people with no Odoo account at all &mdash; can view a snapshot of a
+            dashboard, with an optional expiry date.
+        </p>
+    </div>
+
+    <div class="oe_row oe_spaced">
+        <h2>Features</h2>
+        <ul>
+            <li>
+                <strong>Visual query builder</strong> for any model: drag fields into
+                Rows, Columns, Measures and Filters, pivot-table style, no SQL required.
+            </li>
+            <li>
+                <strong>Raw SQL mode</strong> for power users: gated to the "SQL Report
+                Manager" group, with single-statement enforcement, a forbidden-keyword
+                blocklist against DDL/DML, and an <code>EXPLAIN</code>-only dry run before
+                a query is saved.
+            </li>
+            <li>
+                <strong>Unlimited dashboards</strong>, each with its own 1-4 column
+                layout and its own visibility (open to all SQL Report users, or scoped
+                to specific groups).
+            </li>
+            <li>
+                <strong>Drag-and-drop widgets</strong>: reorder and resize (S/M/L/Full)
+                across columns, with live per-widget refresh and edit-in-place.
+            </li>
+            <li>
+                <strong>10 widget types</strong>: Table, KPI, and Bar/Line/Pie via
+                Chart.js, plus Bar, Horizontal Bar, Line, Donut and Treemap via D3.js.
+            </li>
+            <li>
+                <strong>Sharable snapshots</strong>: a token-protected public link that
+                freezes the dashboard's data at share time, with an optional expiry
+                date &mdash; safe to send to anyone, since it never re-executes live SQL
+                for anonymous visitors. Refresh the snapshot explicitly whenever you
+                want to re-publish current data.
+            </li>
+            <li>
+                <strong>Row and time limits</strong> configurable per instance
+                (<code>sql_dashboard_builder.max_rows</code>,
+                <code>sql_dashboard_builder.statement_timeout_ms</code>) so a runaway
+                query can't lock up the database.
+            </li>
+        </ul>
+    </div>
+
+    <div class="oe_row oe_spaced">
+        <h2>How it compares to Odoo's built-in dashboard tools</h2>
+        <p>
+            Both of Odoo's own dashboard mechanisms &mdash; the "Dashboards" app
+            (<code>board</code>) and Spreadsheet Dashboards
+            (<code>spreadsheet_dashboard</code>) &mdash; are Community, LGPL-3 modules,
+            not Enterprise-gated. The difference this module makes is capability, not
+            license tier:
+        </p>
+        <table class="table table-bordered">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>SQL Dashboard Builder</th>
+                    <th>Dashboards (<code>board</code>)</th>
+                    <th>Spreadsheet Dashboards</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td><strong>Data source</strong></td>
+                    <td>Any read-only SQL <code>SELECT</code>, or a pivot-style builder
+                        over any model &mdash; including joins and aggregates no
+                        standard view exposes</td>
+                    <td>Tiles pinned from views the user already has open
+                        ("Add to Dashboard")</td>
+                    <td>Spreadsheets built in the Spreadsheet app; curated per-app
+                        content ships from separate Enterprise modules</td>
+                </tr>
+                <tr>
+                    <td><strong>Who can build</strong></td>
+                    <td>Any "SQL Report User"; raw SQL gated to
+                        "SQL Report Manager"</td>
+                    <td>Any user, limited to what the source view already renders</td>
+                    <td>Typically admins, via spreadsheet formulas, not SQL</td>
+                </tr>
+                <tr>
+                    <td><strong>Storage / scope</strong></td>
+                    <td>Its own models &mdash; any number of dashboards</td>
+                    <td>One dashboard per user &mdash; not shareable to anyone else</td>
+                    <td>Group-scoped dashboards, internal to logged-in Odoo users only</td>
+                </tr>
+                <tr>
+                    <td><strong>Layout</strong></td>
+                    <td>Configurable 1-4 column grid, drag-and-drop reordering,
+                        per-widget size</td>
+                    <td>Insertion-order tiles, no drag-and-drop</td>
+                    <td>Fixed layout from the spreadsheet</td>
+                </tr>
+                <tr>
+                    <td><strong>Widget types</strong></td>
+                    <td>10 (Table, KPI, Bar/Line/Pie, plus 5 D3.js types)</td>
+                    <td>Whatever the source view type is</td>
+                    <td>Charts/pivots defined in the spreadsheet</td>
+                </tr>
+                <tr>
+                    <td><strong>External sharing</strong></td>
+                    <td><strong>Built-in</strong>: token-protected public link serving
+                        a frozen snapshot, with optional expiry</td>
+                    <td><strong>None</strong> &mdash; per-user, no share mechanism</td>
+                    <td><strong>None</strong> &mdash; restricted to internal users with
+                        app access, no public link</td>
+                </tr>
+            </tbody>
+        </table>
+        <p>
+            The headline difference: neither of Odoo's own dashboard tools lets a
+            non-technical user reach arbitrary SQL, and neither can produce a link
+            that an external, non-Odoo-user person can open. That's what this module
+            adds.
+        </p>
+    </div>
+</section>
