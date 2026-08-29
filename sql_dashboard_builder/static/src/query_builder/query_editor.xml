@@ -27,9 +27,6 @@
                     Select a model above to start building your report.
                 </div>
                 <t t-else="">
-                    <datalist id="o_sql_field_datalist">
-                        <option t-foreach="state.fields" t-as="field" t-key="field.name" t-att-value="field.label"/>
-                    </datalist>
                     <div class="row">
                         <div class="col-3">
                             <h6>Fields</h6>
@@ -50,11 +47,14 @@
                             <div class="row row-cols-2 g-2">
                                 <div class="col">
                                     <h6>Rows</h6>
-                                    <input type="text" class="form-control form-control-sm mb-1 o_sql_zone_field_input"
-                                           list="o_sql_field_datalist"
-                                           placeholder="Add field..."
-                                           t-on-change="(ev) => this.onZoneFieldPick('rows', ev)"
-                                           t-on-keydown="(ev) => this.onZoneFieldKeydown('rows', ev)"/>
+                                    <AutoComplete
+                                        value="''"
+                                        placeholder="'Add field...'"
+                                        sources="fieldSources"
+                                        onSelect="(option) => this.onZoneFieldSelect('rows', option)"
+                                        autoSelect="true"
+                                        resetOnSelect="true"
+                                    />
                                     <div class="o_sql_dropzone border rounded p-2"
                                          t-on-dragover="onDragOverZone"
                                          t-on-drop="(ev) => this.onDropZone('rows', ev)">
@@ -68,11 +68,14 @@
                                 </div>
                                 <div class="col">
                                     <h6>Columns</h6>
-                                    <input type="text" class="form-control form-control-sm mb-1 o_sql_zone_field_input"
-                                           list="o_sql_field_datalist"
-                                           placeholder="Add field..."
-                                           t-on-change="(ev) => this.onZoneFieldPick('columns', ev)"
-                                           t-on-keydown="(ev) => this.onZoneFieldKeydown('columns', ev)"/>
+                                    <AutoComplete
+                                        value="''"
+                                        placeholder="'Add field...'"
+                                        sources="fieldSources"
+                                        onSelect="(option) => this.onZoneFieldSelect('columns', option)"
+                                        autoSelect="true"
+                                        resetOnSelect="true"
+                                    />
                                     <div class="o_sql_dropzone border rounded p-2"
                                          t-on-dragover="onDragOverZone"
                                          t-on-drop="(ev) => this.onDropZone('columns', ev)">
@@ -86,11 +89,14 @@
                                 </div>
                                 <div class="col">
                                     <h6>Measures</h6>
-                                    <input type="text" class="form-control form-control-sm mb-1 o_sql_zone_field_input"
-                                           list="o_sql_field_datalist"
-                                           placeholder="Add field..."
-                                           t-on-change="(ev) => this.onZoneFieldPick('measures', ev)"
-                                           t-on-keydown="(ev) => this.onZoneFieldKeydown('measures', ev)"/>
+                                    <AutoComplete
+                                        value="''"
+                                        placeholder="'Add field...'"
+                                        sources="fieldSources"
+                                        onSelect="(option) => this.onZoneFieldSelect('measures', option)"
+                                        autoSelect="true"
+                                        resetOnSelect="true"
+                                    />
                                     <div class="o_sql_dropzone border rounded p-2"
                                          t-on-dragover="onDragOverZone"
                                          t-on-drop="(ev) => this.onDropZone('measures', ev)">
@@ -111,11 +117,14 @@
                                 </div>
                                 <div class="col">
                                     <h6>Filters</h6>
-                                    <input type="text" class="form-control form-control-sm mb-1 o_sql_zone_field_input"
-                                           list="o_sql_field_datalist"
-                                           placeholder="Add field..."
-                                           t-on-change="(ev) => this.onZoneFieldPick('filters', ev)"
-                                           t-on-keydown="(ev) => this.onZoneFieldKeydown('filters', ev)"/>
+                                    <AutoComplete
+                                        value="''"
+                                        placeholder="'Add field...'"
+                                        sources="fieldSources"
+                                        onSelect="(option) => this.onZoneFieldSelect('filters', option)"
+                                        autoSelect="true"
+                                        resetOnSelect="true"
+                                    />
                                     <div class="o_sql_dropzone border rounded p-2"
                                          t-on-dragover="onDragOverZone"
                                          t-on-drop="(ev) => this.onDropZone('filters', ev)">

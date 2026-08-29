@@ -5,6 +5,7 @@ import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { useDebounced } from "@web/core/utils/timing";
 import { standardFieldProps } from "@web/views/fields/standard_field_props";
+import { AutoComplete } from "@web/core/autocomplete/autocomplete";
 import { Component, useEffect, useRef, useState } from "@odoo/owl";
 
 const NUMERIC_TYPES = ["integer", "float", "monetary"];
@@ -63,6 +64,7 @@ function getCaretCoordinates(textarea, position) {
 export class QueryEditorField extends Component {
     static template = "sql_dashboard_builder.QueryEditor";
     static props = { ...standardFieldProps };
+    static components = { AutoComplete };
 
     setup() {
         this.orm = useService("orm");
@@ -216,29 +218,24 @@ export class QueryEditorField extends Component {
         }
     }
 
-    findFieldByLabelOrName(value) {
-        const term = (value || "").trim().toLowerCase();
-        if (!term) {
-            return undefined;
-        }
-        return (
-            this.state.fields.find((f) => f.label.toLowerCase() === term) ||
-            this.state.fields.find((f) => f.name.toLowerCase() === term)
-        );
+    get fieldSources() {
+        return [{ options: (request) => this.searchFieldOptions(request) }];
     }
 
-    onZoneFieldPick(zoneName, ev) {
-        const field = this.findFieldByLabelOrName(ev.target.value);
+    searchFieldOptions(request) {
+        const term = (request || "").trim().toLowerCase();
+        const fields = term
+            ? this.state.fields.filter(
+                  (f) => f.label.toLowerCase().includes(term) || f.name.toLowerCase().includes(term)
+              )
+            : this.state.fields;
+        return fields.map((f) => ({ label: f.label, fieldName: f.name }));
+    }
+
+    onZoneFieldSelect(zoneName, option) {
+        const field = this.state.fields.find((f) => f.name === option.fieldName);
         if (field) {
             this.addField(zoneName, field);
-            ev.target.value = "";
-        }
-    }
-
-    onZoneFieldKeydown(zoneName, ev) {
-        if (ev.key === "Enter") {
-            ev.preventDefault();
-            this.onZoneFieldPick(zoneName, ev);
         }
     }
 
