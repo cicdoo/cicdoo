@@ -192,9 +192,13 @@ export class QueryEditorField extends Component {
         ev.preventDefault();
         const fieldName = this.state.dragFieldName || ev.dataTransfer.getData("text/plain");
         const field = this.state.fields.find((f) => f.name === fieldName);
-        if (!field) {
-            return;
+        if (field) {
+            this.addField(zoneName, field);
         }
+        this.state.dragFieldName = null;
+    }
+
+    addField(zoneName, field) {
         if (zoneName === "measures") {
             const measures = [...(this.spec.measures || [])];
             measures.push({ field: field.name, agg: defaultAggForType(field.type), label: field.label });
@@ -210,7 +214,32 @@ export class QueryEditorField extends Component {
             }
             this.updateSpec({ [zoneName]: zone });
         }
-        this.state.dragFieldName = null;
+    }
+
+    findFieldByLabelOrName(value) {
+        const term = (value || "").trim().toLowerCase();
+        if (!term) {
+            return undefined;
+        }
+        return (
+            this.state.fields.find((f) => f.label.toLowerCase() === term) ||
+            this.state.fields.find((f) => f.name.toLowerCase() === term)
+        );
+    }
+
+    onZoneFieldPick(zoneName, ev) {
+        const field = this.findFieldByLabelOrName(ev.target.value);
+        if (field) {
+            this.addField(zoneName, field);
+            ev.target.value = "";
+        }
+    }
+
+    onZoneFieldKeydown(zoneName, ev) {
+        if (ev.key === "Enter") {
+            ev.preventDefault();
+            this.onZoneFieldPick(zoneName, ev);
+        }
     }
 
     removeFromList(zoneName, index) {
