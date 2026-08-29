@@ -122,6 +122,24 @@ export class SqlDashboardAction extends Component {
         await this.orm.write("sql.dashboard.widget", [widget.id], { size });
     }
 
+    get columnRange() {
+        return Array.from({ length: this.state.columnCount }, (_, i) => i);
+    }
+
+    onChangeWidgetColumn(colIdx, idx, ev) {
+        const toColIdx = parseInt(ev.target.value, 10);
+        if (toColIdx === colIdx) {
+            return;
+        }
+        const toIdx = this.state.columns[toColIdx].length;
+        this.moveWidget(colIdx, idx, toColIdx, toIdx);
+    }
+
+    onChangePosition(colIdx, idx, ev) {
+        const toIdx = parseInt(ev.target.value, 10);
+        this.moveWidget(colIdx, idx, colIdx, toIdx);
+    }
+
     async removeWidget(colIdx, idx) {
         const widget = this.state.columns[colIdx][idx];
         this.state.columns[colIdx].splice(idx, 1);

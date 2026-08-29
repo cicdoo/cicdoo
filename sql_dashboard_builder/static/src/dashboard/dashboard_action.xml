@@ -37,6 +37,23 @@
                                         <option value="l" t-att-selected="widget.size === 'l'">L</option>
                                         <option value="full" t-att-selected="widget.size === 'full'">Full</option>
                                     </select>
+                                    <select t-if="state.columnCount > 1"
+                                            class="form-select form-select-sm w-auto"
+                                            t-on-change="(ev) => this.onChangeWidgetColumn(column_index, widget_index, ev)"
+                                            title="Move to column">
+                                        <option t-foreach="columnRange" t-as="c" t-key="c" t-att-value="c"
+                                                t-att-selected="c === column_index">
+                                            Column <t t-esc="c + 1"/>
+                                        </option>
+                                    </select>
+                                    <select class="form-select form-select-sm w-auto"
+                                            t-on-change="(ev) => this.onChangePosition(column_index, widget_index, ev)"
+                                            title="Move to position">
+                                        <option t-foreach="column" t-as="opt" t-key="opt_index" t-att-value="opt_index"
+                                                t-att-selected="opt_index === widget_index">
+                                            Position <t t-esc="opt_index + 1"/>
+                                        </option>
+                                    </select>
                                     <button class="btn btn-sm btn-link fa fa-pencil"
                                             t-on-click="() => this.editWidget(column_index, widget_index)"
                                             title="Edit"/>
