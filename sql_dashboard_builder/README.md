@@ -46,9 +46,9 @@ Two `ir.config_parameter` safety knobs (`data/ir_config_parameter_data.xml`):
 
 ## Widget types
 
-`table`, `kpi`, `bar`, `line`, `pie` (Chart.js), and `d3_bar`, `d3_hbar`, `d3_line`,
-`d3_donut`, `d3_treemap` (D3.js, bundled under `static/lib/d3/`, lazy-loaded via the
-`sql_dashboard_builder.d3_lib` asset bundle).
+`table`, `kpi`, and the full Chart.js v4 built-in chart-type catalog: `bar`, `line`,
+`pie`, `doughnut`, `radar`, `polarArea`, `bubble`, `scatter`. Horizontal bars and
+filled/smoothed lines are config toggles on `bar`/`line` rather than separate types.
 
 To add a new widget/chart type:
 1. Add the new value to the `widget_type` `Selection` in `models/sql_dashboard_widget.py`.

@@ -81,6 +81,7 @@ class SqlDashboardShare(models.Model):
                     'column_index': widget.column_index,
                     'sequence': widget.sequence,
                     'size': widget.size,
+                    'config': widget.config,
                     'data': data,
                 })
             share.snapshot_data = {

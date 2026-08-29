@@ -5,13 +5,13 @@
 Build reports on any model with a Pivot-style drag-and-drop field builder
 (Rows / Columns / Measures / Filters), or write raw read-only SQL SELECTs if
 you belong to the SQL Report Manager group. Arrange report widgets (table,
-KPI, bar, line, pie, and D3.js bar/treemap) on multi-column dashboards by
+KPI, and all Chart.js chart types) on multi-column dashboards by
 dragging them around, and publish a frozen, token-protected public snapshot
 link that never re-executes live SQL for anonymous visitors.
     """,
     'author': "Barameg",
     'category': 'Reporting',
-    'version': '18.0.1.1.0',
+    'version': '18.0.1.2.0',
     'license': 'LGPL-3',
     'depends': ['base', 'web'],
     'data': [
@@ -36,9 +36,6 @@ link that never re-executes live SQL for anonymous visitors.
             'sql_dashboard_builder/static/src/dashboard/widget_renderer.xml',
             'sql_dashboard_builder/static/src/dashboard/dashboard.scss',
             'sql_dashboard_builder/static/src/public_dashboard/**/*',
-        ],
-        'sql_dashboard_builder.d3_lib': [
-            'sql_dashboard_builder/static/lib/d3/d3.v7.min.js',
         ],
     },
     'installable': True,

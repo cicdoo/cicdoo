@@ -1,6 +1,6 @@
 import logging
 
-from odoo import api, fields, models
+from odoo import _, api, fields, models
 
 _logger = logging.getLogger(__name__)
 
@@ -22,11 +22,11 @@ class SqlDashboardWidget(models.Model):
         ('bar', 'Bar Chart'),
         ('line', 'Line Chart'),
         ('pie', 'Pie Chart'),
-        ('d3_bar', 'Bar Chart (D3.js)'),
-        ('d3_treemap', 'Treemap (D3.js)'),
-        ('d3_line', 'Line Chart (D3.js)'),
-        ('d3_donut', 'Donut Chart (D3.js)'),
-        ('d3_hbar', 'Bar Chart Horizontal (D3.js)'),
+        ('doughnut', 'Doughnut Chart'),
+        ('radar', 'Radar Chart'),
+        ('polarArea', 'Polar Area Chart'),
+        ('bubble', 'Bubble Chart'),
+        ('scatter', 'Scatter Chart'),
     ], required=True, default='table')
     column_index = fields.Integer(default=0)
     sequence = fields.Integer(default=10)
@@ -76,7 +76,29 @@ class SqlDashboardWidget(models.Model):
             label = next((c['label'] for c in columns if c['key'] == key), key)
             return {'value': value, 'label': label, 'format': config.get('kpi_format') or 'number'}
 
-        # bar / line / pie
+        if self.widget_type in ('scatter', 'bubble'):
+            x_key = config.get('x_measure')
+            y_key = config.get('y_measure')
+            r_key = config.get('r_measure') if self.widget_type == 'bubble' else None
+            series_field = config.get('series_field')
+            groups = {}
+            for row in rows:
+                groups.setdefault(row.get(series_field) if series_field else None, []).append(row)
+            datasets = []
+            for name, grouped_rows in groups.items():
+                points = []
+                for row in grouped_rows:
+                    point = {'x': row.get(x_key), 'y': row.get(y_key)}
+                    if r_key:
+                        point['r'] = row.get(r_key)
+                    points.append(point)
+                datasets.append({
+                    'label': name if name not in (None, False) else _('Series'),
+                    'data': points,
+                })
+            return {'datasets': datasets}
+
+        # bar / line / pie / doughnut / radar / polarArea
         x_field = config.get('x_field') or (columns[0]['key'] if columns else None)
         measure_keys = config.get('measures') or [
             c['key'] for c in columns if c.get('type') == 'measure'
@@ -105,5 +127,6 @@ class SqlDashboardWidget(models.Model):
             'sequence': self.sequence,
             'size': self.size,
             'query_id': self.query_id.id,
+            'config': self.config,
             'data': data,
         }

@@ -34,6 +34,17 @@ export class AddWidgetDialog extends Component {
             xField: config.x_field || null,
             measureKeys: config.measures ? [...config.measures] : [],
             kpiFormat: config.kpi_format || "number",
+            colors: config.colors ? [...config.colors] : [],
+            tension: config.tension ?? 0,
+            fill: !!config.fill,
+            horizontal: !!config.horizontal,
+            showLegend: config.show_legend ?? true,
+            legendPosition: config.legend_position || "top",
+            beginAtZero: config.begin_at_zero ?? true,
+            xMeasure: config.x_measure || null,
+            yMeasure: config.y_measure || null,
+            rMeasure: config.r_measure || null,
+            seriesField: config.series_field || null,
         });
         onWillStart(async () => {
             this.state.queries = await this.orm.searchRead(
@@ -57,11 +68,11 @@ export class AddWidgetDialog extends Component {
             ["bar", _t("Bar Chart")],
             ["line", _t("Line Chart")],
             ["pie", _t("Pie Chart")],
-            ["d3_bar", _t("Bar Chart (D3.js)")],
-            ["d3_treemap", _t("Treemap (D3.js)")],
-            ["d3_line", _t("Line Chart (D3.js)")],
-            ["d3_donut", _t("Donut Chart (D3.js)")],
-            ["d3_hbar", _t("Bar Chart Horizontal (D3.js)")],
+            ["doughnut", _t("Doughnut Chart")],
+            ["radar", _t("Radar Chart")],
+            ["polarArea", _t("Polar Area Chart")],
+            ["bubble", _t("Bubble Chart")],
+            ["scatter", _t("Scatter Chart")],
         ];
     }
 
@@ -89,8 +100,21 @@ export class AddWidgetDialog extends Component {
 
     get isChart() {
         return [
-            "bar", "line", "pie", "d3_bar", "d3_treemap", "d3_line", "d3_donut", "d3_hbar",
+            "bar", "line", "pie", "doughnut", "radar", "polarArea", "bubble", "scatter",
         ].includes(this.state.widgetType);
+    }
+
+    get isPointChart() {
+        return ["scatter", "bubble"].includes(this.state.widgetType);
+    }
+
+    get legendPositions() {
+        return [
+            ["top", _t("Top")],
+            ["bottom", _t("Bottom")],
+            ["left", _t("Left")],
+            ["right", _t("Right")],
+        ];
     }
 
     async loadColumns(queryId) {
@@ -148,6 +172,52 @@ export class AddWidgetDialog extends Component {
         }
     }
 
+    onChangeColor(index, ev) {
+        const colors = [...this.state.colors];
+        colors[index] = ev.target.value;
+        this.state.colors = colors;
+    }
+
+    onToggleFill(ev) {
+        this.state.fill = ev.target.checked;
+    }
+
+    onChangeTension(ev) {
+        this.state.tension = parseFloat(ev.target.value);
+    }
+
+    onToggleHorizontal(ev) {
+        this.state.horizontal = ev.target.checked;
+    }
+
+    onToggleLegend(ev) {
+        this.state.showLegend = ev.target.checked;
+    }
+
+    onChangeLegendPosition(ev) {
+        this.state.legendPosition = ev.target.value;
+    }
+
+    onToggleBeginAtZero(ev) {
+        this.state.beginAtZero = ev.target.checked;
+    }
+
+    onChangeXMeasure(ev) {
+        this.state.xMeasure = ev.target.value || null;
+    }
+
+    onChangeYMeasure(ev) {
+        this.state.yMeasure = ev.target.value || null;
+    }
+
+    onChangeRMeasure(ev) {
+        this.state.rMeasure = ev.target.value || null;
+    }
+
+    onChangeSeriesField(ev) {
+        this.state.seriesField = ev.target.value || null;
+    }
+
     buildConfig() {
         if (this.state.widgetType === "table") {
             return {};
@@ -158,16 +228,39 @@ export class AddWidgetDialog extends Component {
                 kpi_format: this.state.kpiFormat,
             };
         }
-        if (this.state.widgetType === "d3_treemap" || this.state.widgetType === "d3_donut") {
-            return {
-                x_field: this.state.xField,
-                measures: this.state.measureKeys.slice(0, 1),
+        if (this.isPointChart) {
+            const config = {
+                x_measure: this.state.xMeasure,
+                y_measure: this.state.yMeasure,
+                series_field: this.state.seriesField,
+                colors: this.state.colors,
+                show_legend: this.state.showLegend,
+                legend_position: this.state.legendPosition,
+                begin_at_zero: this.state.beginAtZero,
             };
+            if (this.state.widgetType === "bubble") {
+                config.r_measure = this.state.rMeasure;
+            }
+            return config;
         }
-        return {
+        const config = {
             x_field: this.state.xField,
             measures: this.state.measureKeys,
+            colors: this.state.colors,
+            show_legend: this.state.showLegend,
+            legend_position: this.state.legendPosition,
         };
+        if (this.state.widgetType === "line") {
+            config.tension = this.state.tension;
+            config.fill = this.state.fill;
+        }
+        if (this.state.widgetType === "bar") {
+            config.horizontal = this.state.horizontal;
+        }
+        if (this.state.widgetType === "bar" || this.state.widgetType === "line") {
+            config.begin_at_zero = this.state.beginAtZero;
+        }
+        return config;
     }
 
     async onConfirm() {

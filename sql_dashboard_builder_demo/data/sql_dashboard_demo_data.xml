@@ -108,7 +108,7 @@
     <record id="widget_sales_by_salesperson_d3" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_sales_overview"/>
         <field name="query_id" ref="query_sales_by_salesperson"/>
-        <field name="widget_type">d3_bar</field>
+        <field name="widget_type">radar</field>
         <field name="column_index">1</field>
         <field name="sequence">20</field>
         <field name="size">m</field>
@@ -118,7 +118,7 @@
     <record id="widget_sales_by_state_d3_treemap" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_sales_overview"/>
         <field name="query_id" ref="query_sales_by_state"/>
-        <field name="widget_type">d3_treemap</field>
+        <field name="widget_type">polarArea</field>
         <field name="column_index">1</field>
         <field name="sequence">30</field>
         <field name="size">m</field>
@@ -128,17 +128,17 @@
     <record id="widget_monthly_sales_trend_d3_line" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_sales_overview"/>
         <field name="query_id" ref="query_monthly_sales_trend"/>
-        <field name="widget_type">d3_line</field>
+        <field name="widget_type">line</field>
         <field name="column_index">1</field>
         <field name="sequence">40</field>
         <field name="size">m</field>
-        <field name="config" eval="{'x_field': 'date_order', 'measures': ['m0']}"/>
+        <field name="config" eval="{'x_field': 'date_order', 'measures': ['m0'], 'tension': 0.4}"/>
     </record>
 
     <record id="widget_sales_by_state_d3_donut" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_sales_overview"/>
         <field name="query_id" ref="query_sales_by_state"/>
-        <field name="widget_type">d3_donut</field>
+        <field name="widget_type">doughnut</field>
         <field name="column_index">0</field>
         <field name="sequence">30</field>
         <field name="size">m</field>
@@ -148,11 +148,11 @@
     <record id="widget_sales_by_salesperson_d3_hbar" model="sql.dashboard.widget">
         <field name="dashboard_id" ref="dashboard_sales_overview"/>
         <field name="query_id" ref="query_sales_by_salesperson"/>
-        <field name="widget_type">d3_hbar</field>
+        <field name="widget_type">bar</field>
         <field name="column_index">0</field>
         <field name="sequence">40</field>
         <field name="size">m</field>
-        <field name="config" eval="{'x_field': 'user_id', 'measures': ['m0']}"/>
+        <field name="config" eval="{'x_field': 'user_id', 'measures': ['m0'], 'horizontal': True}"/>
     </record>
 
     <record id="widget_total_invoiced" model="sql.dashboard.widget">

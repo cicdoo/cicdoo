@@ -60,8 +60,7 @@
                 </t>
                 <t t-else="">
                     <div class="o_sql_dashboard_chart_wrapper">
-                        <canvas t-if="isChart()" t-ref="canvas"/>
-                        <div t-else="" class="o_sql_dashboard_d3_wrapper h-100 w-100" t-ref="d3container"/>
+                        <canvas t-ref="canvas"/>
                     </div>
                 </t>
             </div>
