@@ -6,6 +6,7 @@ _logger = logging.getLogger(__name__)
 
 TABLE_ROW_LIMIT = 200
 CHART_ROW_LIMIT = 500
+SLICE_TYPES = ('pie', 'doughnut', 'polarArea')
 
 
 class SqlDashboardWidget(models.Model):
@@ -105,6 +106,8 @@ class SqlDashboardWidget(models.Model):
         ]
         if not measure_keys and len(columns) > 1:
             measure_keys = [columns[1]['key']]
+        if self.widget_type in SLICE_TYPES:
+            measure_keys = measure_keys[:1]
 
         labels = [row.get(x_field) for row in rows] if x_field else []
         datasets = []
@@ -112,6 +115,7 @@ class SqlDashboardWidget(models.Model):
             label = next((c['label'] for c in columns if c['key'] == key), key)
             datasets.append({
                 'label': label,
+                'key': key,
                 'data': [row.get(key) for row in rows],
             })
         return {'labels': labels, 'datasets': datasets}

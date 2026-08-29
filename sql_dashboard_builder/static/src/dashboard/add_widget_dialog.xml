@@ -32,7 +32,7 @@
                         </select>
                     </div>
 
-                    <t t-if="isChart and !isPointChart">
+                    <t t-if="isChart and !isPointChart and !isSliceChart">
                         <div>
                             <label class="form-label">X-Axis / Group</label>
                             <select class="form-select" t-on-change="onChangeXField">
@@ -56,6 +56,29 @@
                                     </label>
                                 </div>
                             </div>
+                        </div>
+                    </t>
+
+                    <t t-if="isSliceChart">
+                        <div>
+                            <label class="form-label">X-Axis / Group</label>
+                            <select class="form-select" t-on-change="onChangeXField">
+                                <option value="">-</option>
+                                <option t-foreach="dimensionColumns" t-as="c" t-key="c.key" t-att-value="c.key"
+                                        t-att-selected="c.key === state.xField">
+                                    <t t-esc="c.label"/>
+                                </option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label">Measure</label>
+                            <select class="form-select" t-on-change="onChangeSingleMeasure">
+                                <option value="">-</option>
+                                <option t-foreach="measureColumns" t-as="c" t-key="c.key" t-att-value="c.key"
+                                        t-att-selected="state.measureKeys[0] === c.key">
+                                    <t t-esc="c.label"/>
+                                </option>
+                            </select>
                         </div>
                     </t>
 
@@ -128,11 +151,19 @@
                         <div class="o_sql_dashboard_chart_options border-top pt-2 mt-1">
                             <label class="form-label fw-bold mb-1">Chart Options</label>
                             <div class="d-flex flex-wrap gap-2 mb-2">
-                                <input t-foreach="isPointChart ? [0] : measureColumns" t-as="c" t-key="c_index"
-                                       type="color" class="form-control form-control-color"
-                                       t-att-value="state.colors[c_index] || '#000000'"
-                                       t-on-change="(ev) => this.onChangeColor(c_index, ev)"
-                                       title="Series color"/>
+                                <div t-foreach="colorableKeys" t-as="c" t-key="c.key"
+                                     class="d-flex flex-column align-items-center">
+                                    <input type="color" class="form-control form-control-color"
+                                           t-att-value="state.colors[c.key] || '#000000'"
+                                           t-on-change="(ev) => this.onChangeColor(c.key, ev)"
+                                           t-att-title="c.label"/>
+                                    <small class="text-muted text-truncate" style="max-width: 80px;">
+                                        <t t-esc="c.label"/>
+                                    </small>
+                                </div>
+                            </div>
+                            <div t-if="colorableKeysOverflow" class="text-muted small mb-2">
+                                +<t t-esc="colorableKeysOverflow"/> more use automatic colors
                             </div>
                             <div class="form-check">
                                 <input type="checkbox" class="form-check-input" id="show_legend"

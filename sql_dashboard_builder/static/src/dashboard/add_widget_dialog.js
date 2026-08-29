@@ -31,10 +31,11 @@ export class AddWidgetDialog extends Component {
             size: initial.size || "m",
             title: initial.title || "",
             columns: [],
+            previewRows: [],
             xField: config.x_field || null,
             measureKeys: config.measures ? [...config.measures] : [],
             kpiFormat: config.kpi_format || "number",
-            colors: config.colors ? [...config.colors] : [],
+            colors: config.colors ? { ...config.colors } : {},
             tension: config.tension ?? 0,
             fill: !!config.fill,
             horizontal: !!config.horizontal,
@@ -108,6 +109,47 @@ export class AddWidgetDialog extends Component {
         return ["scatter", "bubble"].includes(this.state.widgetType);
     }
 
+    get isSliceChart() {
+        return ["pie", "doughnut", "polarArea"].includes(this.state.widgetType);
+    }
+
+    _distinctValueKeys(field) {
+        const seen = new Set();
+        const keys = [];
+        for (const row of this.state.previewRows) {
+            const key = String(row[field]);
+            if (!seen.has(key)) {
+                seen.add(key);
+                keys.push({ key, label: key });
+            }
+        }
+        return keys;
+    }
+
+    get colorableKeysAll() {
+        if (this.isSliceChart) {
+            return this._distinctValueKeys(this.state.xField);
+        }
+        if (this.isPointChart) {
+            if (!this.state.seriesField) {
+                return [{ key: "Series", label: _t("Series") }];
+            }
+            return this._distinctValueKeys(this.state.seriesField);
+        }
+        return this.state.measureKeys.map((key) => {
+            const col = this.measureColumns.find((c) => c.key === key);
+            return { key, label: col ? col.label : key };
+        });
+    }
+
+    get colorableKeys() {
+        return this.colorableKeysAll.slice(0, 20);
+    }
+
+    get colorableKeysOverflow() {
+        return Math.max(0, this.colorableKeysAll.length - 20);
+    }
+
     get legendPositions() {
         return [
             ["top", _t("Top")],
@@ -121,10 +163,12 @@ export class AddWidgetDialog extends Component {
         try {
             const data = await this.orm.call("sql.report.query", "get_preview_data", [
                 [queryId],
-            ], { limit: 1 });
+            ], { limit: 50 });
             this.state.columns = data.columns || [];
+            this.state.previewRows = data.rows || [];
         } catch {
             this.state.columns = [];
+            this.state.previewRows = [];
         }
     }
 
@@ -159,6 +203,10 @@ export class AddWidgetDialog extends Component {
         this.state.measureKeys = ev.target.value ? [ev.target.value] : [];
     }
 
+    onChangeSingleMeasure(ev) {
+        this.state.measureKeys = ev.target.value ? [ev.target.value] : [];
+    }
+
     onChangeKpiFormat(ev) {
         this.state.kpiFormat = ev.target.value;
     }
@@ -172,10 +220,8 @@ export class AddWidgetDialog extends Component {
         }
     }
 
-    onChangeColor(index, ev) {
-        const colors = [...this.state.colors];
-        colors[index] = ev.target.value;
-        this.state.colors = colors;
+    onChangeColor(key, ev) {
+        this.state.colors = { ...this.state.colors, [key]: ev.target.value };
     }
 
     onToggleFill(ev) {
@@ -242,6 +288,15 @@ export class AddWidgetDialog extends Component {
                 config.r_measure = this.state.rMeasure;
             }
             return config;
+        }
+        if (this.isSliceChart) {
+            return {
+                x_field: this.state.xField,
+                measures: this.state.measureKeys.slice(0, 1),
+                colors: this.state.colors,
+                show_legend: this.state.showLegend,
+                legend_position: this.state.legendPosition,
+            };
         }
         const config = {
             x_field: this.state.xField,

@@ -8,6 +8,7 @@ import { Component, onWillStart, onWillUpdateProps, useEffect, useRef, useState 
 const CHARTJS_TYPES = ["bar", "line", "pie", "doughnut", "radar", "polarArea", "bubble", "scatter"];
 const RADIAL_TYPES = ["pie", "doughnut", "polarArea", "radar"];
 const SCALED_TYPES = ["bar", "line", "scatter", "bubble"];
+const SLICE_TYPES = ["pie", "doughnut", "polarArea"];
 const CSV_FORMULA_PREFIXES = ["=", "+", "-", "@"];
 
 function formatPercentage(value) {
@@ -172,11 +173,11 @@ export class SqlDashboardWidgetRenderer extends Component {
         }
         const { widget_type, data } = this.props.widget;
         const config = this.props.widget.config || {};
-        const colors = config.colors || [];
+        const colors = config.colors || {};
 
         if (widget_type === "scatter" || widget_type === "bubble") {
             const datasets = (data.datasets || []).map((ds, index) => {
-                const color = colors[index] || getColor(index);
+                const color = colors[String(ds.label)] ?? getColor(index);
                 return {
                     label: ds.label,
                     data: ds.data,
@@ -204,8 +205,34 @@ export class SqlDashboardWidgetRenderer extends Component {
         }
 
         const labels = (data.labels || []).map((l) => (l === false || l === null ? "" : String(l)));
+
+        if (SLICE_TYPES.includes(widget_type)) {
+            const ds = (data.datasets || [])[0] || { data: [] };
+            const dataset = {
+                label: ds.label,
+                data: ds.data,
+                backgroundColor: labels.map((l, i) => colors[l] ?? getColor(i)),
+                borderColor: "#ffffff",
+            };
+            this.chart = new Chart(this.canvasRef.el, {
+                type: widget_type,
+                data: { labels, datasets: [dataset] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            display: config.showLegend ?? true,
+                            position: config.legendPosition || "top",
+                        },
+                    },
+                },
+            });
+            return;
+        }
+
         const datasets = (data.datasets || []).map((ds, index) => {
-            const color = colors[index] || getColor(index);
+            const color = colors[String(ds.key)] ?? getColor(index);
             const dataset = {
                 label: ds.label,
                 data: ds.data,
