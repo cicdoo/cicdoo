@@ -2,12 +2,16 @@
 
 import { loadBundle } from "@web/core/assets";
 import { getColor } from "@web/core/colors/colors";
-import { formatFloat, formatPercentage } from "@web/views/fields/formatters";
+import { formatFloat } from "@web/core/utils/numbers";
 import { Component, onWillStart, onWillUpdateProps, useEffect, useRef, useState } from "@odoo/owl";
 
 const CHARTJS_TYPES = ["bar", "line", "pie"];
 const D3_TYPES = ["d3_bar", "d3_treemap", "d3_line", "d3_donut", "d3_hbar"];
 const CSV_FORMULA_PREFIXES = ["=", "+", "-", "@"];
+
+function formatPercentage(value) {
+    return `${formatFloat((value || 0) * 100, { trailingZeros: false, thousandsSep: "" })}%`;
+}
 
 export class SqlDashboardWidgetRenderer extends Component {
     static template = "sql_dashboard_builder.WidgetRenderer";
