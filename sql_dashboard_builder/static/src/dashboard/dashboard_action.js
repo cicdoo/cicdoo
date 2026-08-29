@@ -89,9 +89,13 @@ export class SqlDashboardAction extends Component {
             if (fromIdx === toIdx) {
                 return;
             }
-            fromCol.splice(fromIdx, 1);
-            const insertAt = fromIdx < toIdx ? toIdx - 1 : toIdx;
-            fromCol.splice(insertAt, 0, widget);
+            if (fromIdx < toIdx) {
+                fromCol.splice(toIdx + 1, 0, widget);
+                fromCol.splice(fromIdx, 1);
+            } else {
+                fromCol.splice(fromIdx, 1);
+                fromCol.splice(toIdx, 0, widget);
+            }
         } else {
             fromCol.splice(fromIdx, 1);
             this.state.columns[toColIdx].splice(toIdx, 0, widget);
