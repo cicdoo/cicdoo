@@ -23,7 +23,7 @@
                 </t>
                 <t t-elif="state.loaded">
                     <div class="o_sql_dashboard_columns"
-                         t-attf-style="grid-template-columns: repeat({{state.columnCount}}, minmax(0, 1fr));">
+                         t-attf-style="grid-template-columns: repeat({{state.columnCount}}, minmax(280px, 1fr));">
                         <div t-foreach="state.columns" t-as="column" t-key="column_index"
                              class="o_sql_dashboard_column" t-att-data-idx="column_index">
                             <div t-foreach="column" t-as="widget" t-key="widget.id"
