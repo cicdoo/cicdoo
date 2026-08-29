@@ -3,6 +3,7 @@
 import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { Layout } from "@web/search/layout";
+import { browser } from "@web/core/browser/browser";
 import { useService } from "@web/core/utils/hooks";
 import { useSortable } from "@web/core/utils/sortable_owl";
 import { Component, onWillStart, useRef, useState } from "@odoo/owl";
@@ -23,6 +24,7 @@ export class SqlDashboardAction extends Component {
         this.orm = useService("orm");
         this.dialog = useService("dialog");
         this.action = useService("action");
+        this.notification = useService("notification");
         this.dashboardId = this.props.action.params && this.props.action.params.dashboard_id;
         this.props.updateActionState?.({ dashboard_id: this.dashboardId });
         this.state = useState({
@@ -166,6 +168,20 @@ export class SqlDashboardAction extends Component {
             "sql.dashboard.dashboard", "action_view_shares", [this.dashboardId]
         );
         this.action.doAction(action);
+    }
+
+    async copyShareLink() {
+        const result = await this.orm.call(
+            "sql.dashboard.dashboard", "action_quick_share", [this.dashboardId]
+        );
+        try {
+            await browser.navigator.clipboard.writeText(result.url);
+            this.notification.add(_t("Share link copied to clipboard."), { type: "success" });
+        } catch {
+            this.notification.add(result.url, {
+                type: "info", sticky: true, title: _t("Share link"),
+            });
+        }
     }
 }
 

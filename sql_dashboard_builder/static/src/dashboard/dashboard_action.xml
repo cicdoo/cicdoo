@@ -7,8 +7,11 @@
                 <button class="btn btn-primary" t-on-click="openAddWidget">
                     Add Widget
                 </button>
-                <button class="btn btn-secondary ms-1" t-on-click="openShares">
-                    <i class="fa fa-share-alt me-1"/>Share
+                <button class="btn btn-secondary ms-1" t-on-click="copyShareLink" title="Copy a public share link">
+                    <i class="fa fa-link me-1"/>Copy Share Link
+                </button>
+                <button class="btn btn-link ms-1" t-on-click="openShares" title="Manage share links">
+                    <i class="fa fa-share-alt me-1"/>Manage Shares
                 </button>
             </t>
             <div t-ref="root">

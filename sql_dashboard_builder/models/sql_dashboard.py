@@ -30,6 +30,20 @@ class SqlDashboard(models.Model):
             'params': {'dashboard_id': self.id},
         }
 
+    def action_quick_share(self):
+        """Reuse the most recent still-valid share link, or create one. Always
+        returns a fresh, up-to-date snapshot URL in a single call."""
+        self.ensure_one()
+        now = fields.Datetime.now()
+        share = self.share_ids.filtered(
+            lambda s: s.active and (not s.expires_at or s.expires_at > now)
+        )[:1]
+        if share:
+            share.action_refresh_snapshot()
+        else:
+            share = self.env['sql.dashboard.share'].create({'dashboard_id': self.id})
+        return {'id': share.id, 'url': share.full_url}
+
     def action_view_shares(self):
         self.ensure_one()
         return {

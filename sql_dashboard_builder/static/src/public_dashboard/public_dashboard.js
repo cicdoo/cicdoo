@@ -1,8 +1,8 @@
 /** @odoo-module **/
 
-import { Component, mount, onWillStart, useState, whenReady } from "@odoo/owl";
+import { Component, mount, onWillStart, useState } from "@odoo/owl";
 import { getTemplate } from "@web/core/templates";
-import { makeEnv, startServices } from "@web/env";
+import { registry } from "@web/core/registry";
 import { SqlDashboardWidgetRenderer } from "../dashboard/widget_renderer";
 
 export class PublicDashboard extends Component {
@@ -46,13 +46,13 @@ export class PublicDashboard extends Component {
     }
 }
 
-whenReady(async () => {
-    const target = document.getElementById("sql_dashboard_public_root");
-    if (!target) {
-        return;
-    }
-    const props = JSON.parse(target.dataset.props || "{}");
-    const env = makeEnv();
-    await startServices(env);
-    mount(PublicDashboard, target, { env, props, getTemplate, dev: env.debug });
+registry.category("services").add("sql_dashboard.public_dashboard", {
+    start(env) {
+        const target = document.getElementById("sql_dashboard_public_root");
+        if (!target) {
+            return;
+        }
+        const props = JSON.parse(target.dataset.props || "{}");
+        mount(PublicDashboard, target, { env, props, getTemplate, dev: env.debug });
+    },
 });
