@@ -13,5 +13,35 @@
         width: 100%;
         min-height: 260px;
         resize: vertical;
+
+        &.o_sql_valid {
+            border-color: var(--bs-success, #198754);
+        }
+
+        &.o_sql_invalid {
+            border-color: var(--bs-danger, #dc3545);
+        }
+    }
+
+    .o_sql_text_wrapper {
+        position: relative;
+    }
+
+    .o_sql_suggestions {
+        max-height: 220px;
+        min-width: 220px;
+        overflow-y: auto;
+        z-index: 10;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+
+        .list-group-item {
+            cursor: pointer;
+
+            &.active {
+                background-color: var(--bs-primary, #714b67);
+                border-color: var(--bs-primary, #714b67);
+                color: #fff;
+            }
+        }
     }
 }

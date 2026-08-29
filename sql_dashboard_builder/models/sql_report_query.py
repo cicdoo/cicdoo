@@ -210,6 +210,36 @@ class SqlReportQuery(models.Model):
         }
 
     @api.model
+    def get_sql_schema_info(self):
+        """RPC-friendly table/column list for the raw-SQL editor's autocomplete.
+
+        Restricted to managers: it lets a user fish for table/column names
+        that visual-builder-only users have no other way to discover.
+        """
+        if not self.env.user.has_group(MANAGER_GROUP):
+            raise AccessError(_("Only members of the SQL Report Manager group may "
+                                 "introspect the database schema."))
+        self.env.cr.execute("""
+            SELECT table_name, column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+            ORDER BY table_name, ordinal_position
+        """)
+        tables = {}
+        for table_name, column_name in self.env.cr.fetchall():
+            tables.setdefault(table_name, []).append(column_name)
+        return [{'table': name, 'columns': cols} for name, cols in tables.items()]
+
+    @api.model
+    def validate_sql_text(self, sql_text):
+        """RPC-friendly validation of free-typed SQL that hasn't been saved yet."""
+        if not self.env.user.has_group(MANAGER_GROUP):
+            raise AccessError(_("Only members of the SQL Report Manager group may "
+                                 "validate raw SQL queries."))
+        self._validate_sql_text(sql_text)
+        return True
+
+    @api.model
     def get_model_fields(self, model_name):
         """RPC-friendly version for the query builder widget."""
         if not model_name or model_name not in self.env:

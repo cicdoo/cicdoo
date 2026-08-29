@@ -120,10 +120,31 @@
                 </t>
             </t>
             <t t-else="">
-                <textarea class="form-control font-monospace o_sql_text_editor" rows="12"
-                          spellcheck="false"
-                          t-att-value="sqlText"
-                          t-on-change="onChangeSqlText"/>
+                <div class="o_sql_text_wrapper position-relative">
+                    <textarea class="form-control font-monospace o_sql_text_editor"
+                              t-att-class="{'o_sql_valid': state.sqlValidation.status === 'valid',
+                                            'o_sql_invalid': state.sqlValidation.status === 'invalid'}"
+                              rows="12" spellcheck="false"
+                              t-att-value="sqlText"
+                              t-ref="sqlTextarea"
+                              t-on-input="onSqlInput"
+                              t-on-keydown="onSqlKeydown"
+                              t-on-blur="onSqlBlur"/>
+                    <ul t-if="state.suggestions.length" class="o_sql_suggestions list-group position-absolute"
+                        t-att-style="'top:' + state.suggestionPos.top + 'px;left:' + state.suggestionPos.left + 'px;'">
+                        <li t-foreach="state.suggestions" t-as="s" t-key="s"
+                            class="list-group-item list-group-item-action py-1 px-2"
+                            t-att-class="{active: s_index === state.suggestionIndex}"
+                            t-on-mousedown.prevent="() => this.applySuggestion(s)">
+                            <t t-esc="s"/>
+                        </li>
+                    </ul>
+                    <div class="o_sql_validation_status small mt-1">
+                        <span t-if="state.sqlValidation.status === 'checking'" class="text-muted">Checking…</span>
+                        <span t-if="state.sqlValidation.status === 'valid'" class="text-success">✓ Query is valid</span>
+                        <span t-if="state.sqlValidation.status === 'invalid'" class="text-danger" t-esc="state.sqlValidation.message"/>
+                    </div>
+                </div>
             </t>
 
             <div t-if="state.previewRows" class="mt-3">
