@@ -1,3 +1,9 @@
+.o_field_widget:has(> .o_sql_query_editor) {
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+
 .o_sql_query_editor {
     .o_sql_field_chip {
         cursor: grab;
