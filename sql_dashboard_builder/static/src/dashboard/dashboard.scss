@@ -6,6 +6,11 @@
         display: grid;
         gap: 16px;
         align-items: start;
+        grid-template-columns: repeat(var(--o-sql-dashboard-columns, 1), minmax(280px, 1fr));
+
+        @include media-breakpoint-down(md) {
+            grid-template-columns: 1fr;
+        }
     }
 
     .o_sql_dashboard_column {

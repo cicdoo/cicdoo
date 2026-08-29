@@ -73,8 +73,6 @@ export class QueryEditorField extends Component {
         this.validateRequestId = 0;
         this.state = useState({
             fields: [],
-            fieldFilter: "",
-            dragFieldName: null,
             previewColumns: null,
             previewRows: null,
             busy: false,
@@ -150,18 +148,7 @@ export class QueryEditorField extends Component {
         return field ? field.label : name;
     }
 
-    get filteredFields() {
-        const term = this.state.fieldFilter.trim().toLowerCase();
-        if (!term) {
-            return this.state.fields;
-        }
-        return this.state.fields.filter(
-            (f) => f.label.toLowerCase().includes(term) || f.name.toLowerCase().includes(term)
-        );
-    }
-
     async loadFields() {
-        this.state.fieldFilter = "";
         if (!this.modelName) {
             this.state.fields = [];
             return;
@@ -177,27 +164,6 @@ export class QueryEditorField extends Component {
 
     updateSpec(patch) {
         this.record.update({ [this.props.name]: { ...this.spec, ...patch } });
-    }
-
-    onDragStart(field, ev) {
-        ev.dataTransfer.effectAllowed = "copy";
-        ev.dataTransfer.setData("text/plain", field.name);
-        this.state.dragFieldName = field.name;
-    }
-
-    onDragOverZone(ev) {
-        ev.preventDefault();
-        ev.dataTransfer.dropEffect = "copy";
-    }
-
-    onDropZone(zoneName, ev) {
-        ev.preventDefault();
-        const fieldName = this.state.dragFieldName || ev.dataTransfer.getData("text/plain");
-        const field = this.state.fields.find((f) => f.name === fieldName);
-        if (field) {
-            this.addField(zoneName, field);
-        }
-        this.state.dragFieldName = null;
     }
 
     addField(zoneName, field) {

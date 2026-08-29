@@ -23,13 +23,13 @@
                 </t>
                 <t t-elif="state.loaded">
                     <div class="o_sql_dashboard_columns"
-                         t-attf-style="grid-template-columns: repeat({{state.columnCount}}, minmax(280px, 1fr));">
+                         t-attf-style="--o-sql-dashboard-columns: {{state.columnCount}};">
                         <div t-foreach="state.columns" t-as="column" t-key="column_index"
                              class="o_sql_dashboard_column" t-att-data-idx="column_index">
                             <div t-foreach="column" t-as="widget" t-key="widget.id"
                                  t-att-data-idx="widget_index"
                                  t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{widget.size}}">
-                                <div class="o_sql_dashboard_widget_toolbar d-flex justify-content-end gap-1 px-2 pt-1">
+                                <div class="o_sql_dashboard_widget_toolbar d-flex flex-wrap justify-content-end gap-1 px-2 pt-1">
                                     <select class="form-select form-select-sm w-auto"
                                             t-on-change="(ev) => this.setWidgetSize(widget, ev)">
                                         <option value="s" t-att-selected="widget.size === 's'">S</option>

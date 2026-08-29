@@ -7,7 +7,7 @@
             <div t-if="state.error" class="alert alert-danger" t-esc="state.error"/>
             <t t-if="state.loaded and !state.error">
                 <div class="o_sql_dashboard_columns"
-                     t-attf-style="grid-template-columns: repeat({{state.columns.length}}, minmax(280px, 1fr));">
+                     t-attf-style="--o-sql-dashboard-columns: {{state.columns.length}};">
                     <div t-foreach="state.columns" t-as="column" t-key="column_index"
                          class="o_sql_dashboard_column">
                         <div t-foreach="column" t-as="widget" t-key="widget.id"

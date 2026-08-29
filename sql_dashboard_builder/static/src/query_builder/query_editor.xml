@@ -27,124 +27,97 @@
                     Select a model above to start building your report.
                 </div>
                 <t t-else="">
-                    <div class="row">
-                        <div class="col-3">
-                            <h6>Fields</h6>
-                            <input type="text" class="form-control form-control-sm mb-2 o_sql_field_search"
-                                   placeholder="Search fields..."
-                                   t-model="state.fieldFilter"/>
-                            <div class="o_sql_field_list border rounded p-2">
-                                <div t-if="!filteredFields.length" class="text-muted small">No fields match.</div>
-                                <div t-foreach="filteredFields" t-as="field" t-key="field.name"
-                                     class="o_sql_field_chip badge text-bg-light border mb-1 me-1"
-                                     draggable="true"
-                                     t-on-dragstart="(ev) => this.onDragStart(field, ev)">
-                                    <t t-esc="field.label"/>
+                    <div class="row row-cols-2 g-2">
+                        <div class="col">
+                            <h6>Rows</h6>
+                            <AutoComplete
+                                value="''"
+                                placeholder="'Add field...'"
+                                sources="fieldSources"
+                                onSelect="(option) => this.onZoneFieldSelect('rows', option)"
+                                autoSelect="true"
+                                resetOnSelect="true"
+                            />
+                            <div class="o_sql_zone_box border rounded p-2">
+                                <span t-if="!(spec.rows and spec.rows.length)" class="text-muted">Drop fields here</span>
+                                <span t-foreach="spec.rows or []" t-as="fname" t-key="fname_index"
+                                      class="badge text-bg-primary me-1 mb-1">
+                                    <t t-esc="fieldLabel(fname)"/>
+                                    <a href="#" class="text-white ms-1" t-on-click.prevent="() => this.removeFromList('rows', fname_index)">×</a>
+                                </span>
+                            </div>
+                        </div>
+                        <div class="col">
+                            <h6>Columns</h6>
+                            <AutoComplete
+                                value="''"
+                                placeholder="'Add field...'"
+                                sources="fieldSources"
+                                onSelect="(option) => this.onZoneFieldSelect('columns', option)"
+                                autoSelect="true"
+                                resetOnSelect="true"
+                            />
+                            <div class="o_sql_zone_box border rounded p-2">
+                                <span t-if="!(spec.columns and spec.columns.length)" class="text-muted">Drop fields here</span>
+                                <span t-foreach="spec.columns or []" t-as="fname" t-key="fname_index"
+                                      class="badge text-bg-primary me-1 mb-1">
+                                    <t t-esc="fieldLabel(fname)"/>
+                                    <a href="#" class="text-white ms-1" t-on-click.prevent="() => this.removeFromList('columns', fname_index)">×</a>
+                                </span>
+                            </div>
+                        </div>
+                        <div class="col">
+                            <h6>Measures</h6>
+                            <AutoComplete
+                                value="''"
+                                placeholder="'Add field...'"
+                                sources="fieldSources"
+                                onSelect="(option) => this.onZoneFieldSelect('measures', option)"
+                                autoSelect="true"
+                                resetOnSelect="true"
+                            />
+                            <div class="o_sql_zone_box border rounded p-2">
+                                <span t-if="!(spec.measures and spec.measures.length)" class="text-muted">Drop fields here</span>
+                                <div t-foreach="spec.measures or []" t-as="measure" t-key="measure_index"
+                                     class="d-flex align-items-center gap-1 mb-1">
+                                    <span class="badge text-bg-success"><t t-esc="measure.label or measure.field"/></span>
+                                    <select class="form-select form-select-sm w-auto"
+                                            t-on-change="(ev) => this.updateMeasure(measure_index, {agg: ev.target.value})">
+                                        <option t-foreach="aggregates" t-as="agg" t-key="agg[0]"
+                                                t-att-value="agg[0]" t-att-selected="measure.agg === agg[0]">
+                                            <t t-esc="agg[1]"/>
+                                        </option>
+                                    </select>
+                                    <a href="#" class="text-danger" t-on-click.prevent="() => this.removeFromList('measures', measure_index)">×</a>
                                 </div>
                             </div>
                         </div>
-                        <div class="col-9">
-                            <div class="row row-cols-2 g-2">
-                                <div class="col">
-                                    <h6>Rows</h6>
-                                    <AutoComplete
-                                        value="''"
-                                        placeholder="'Add field...'"
-                                        sources="fieldSources"
-                                        onSelect="(option) => this.onZoneFieldSelect('rows', option)"
-                                        autoSelect="true"
-                                        resetOnSelect="true"
-                                    />
-                                    <div class="o_sql_dropzone border rounded p-2"
-                                         t-on-dragover="onDragOverZone"
-                                         t-on-drop="(ev) => this.onDropZone('rows', ev)">
-                                        <span t-if="!(spec.rows and spec.rows.length)" class="text-muted">Drop fields here</span>
-                                        <span t-foreach="spec.rows or []" t-as="fname" t-key="fname_index"
-                                              class="badge text-bg-primary me-1 mb-1">
-                                            <t t-esc="fieldLabel(fname)"/>
-                                            <a href="#" class="text-white ms-1" t-on-click.prevent="() => this.removeFromList('rows', fname_index)">×</a>
-                                        </span>
-                                    </div>
-                                </div>
-                                <div class="col">
-                                    <h6>Columns</h6>
-                                    <AutoComplete
-                                        value="''"
-                                        placeholder="'Add field...'"
-                                        sources="fieldSources"
-                                        onSelect="(option) => this.onZoneFieldSelect('columns', option)"
-                                        autoSelect="true"
-                                        resetOnSelect="true"
-                                    />
-                                    <div class="o_sql_dropzone border rounded p-2"
-                                         t-on-dragover="onDragOverZone"
-                                         t-on-drop="(ev) => this.onDropZone('columns', ev)">
-                                        <span t-if="!(spec.columns and spec.columns.length)" class="text-muted">Drop fields here</span>
-                                        <span t-foreach="spec.columns or []" t-as="fname" t-key="fname_index"
-                                              class="badge text-bg-primary me-1 mb-1">
-                                            <t t-esc="fieldLabel(fname)"/>
-                                            <a href="#" class="text-white ms-1" t-on-click.prevent="() => this.removeFromList('columns', fname_index)">×</a>
-                                        </span>
-                                    </div>
-                                </div>
-                                <div class="col">
-                                    <h6>Measures</h6>
-                                    <AutoComplete
-                                        value="''"
-                                        placeholder="'Add field...'"
-                                        sources="fieldSources"
-                                        onSelect="(option) => this.onZoneFieldSelect('measures', option)"
-                                        autoSelect="true"
-                                        resetOnSelect="true"
-                                    />
-                                    <div class="o_sql_dropzone border rounded p-2"
-                                         t-on-dragover="onDragOverZone"
-                                         t-on-drop="(ev) => this.onDropZone('measures', ev)">
-                                        <span t-if="!(spec.measures and spec.measures.length)" class="text-muted">Drop fields here</span>
-                                        <div t-foreach="spec.measures or []" t-as="measure" t-key="measure_index"
-                                             class="d-flex align-items-center gap-1 mb-1">
-                                            <span class="badge text-bg-success"><t t-esc="measure.label or measure.field"/></span>
-                                            <select class="form-select form-select-sm w-auto"
-                                                    t-on-change="(ev) => this.updateMeasure(measure_index, {agg: ev.target.value})">
-                                                <option t-foreach="aggregates" t-as="agg" t-key="agg[0]"
-                                                        t-att-value="agg[0]" t-att-selected="measure.agg === agg[0]">
-                                                    <t t-esc="agg[1]"/>
-                                                </option>
-                                            </select>
-                                            <a href="#" class="text-danger" t-on-click.prevent="() => this.removeFromList('measures', measure_index)">×</a>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="col">
-                                    <h6>Filters</h6>
-                                    <AutoComplete
-                                        value="''"
-                                        placeholder="'Add field...'"
-                                        sources="fieldSources"
-                                        onSelect="(option) => this.onZoneFieldSelect('filters', option)"
-                                        autoSelect="true"
-                                        resetOnSelect="true"
-                                    />
-                                    <div class="o_sql_dropzone border rounded p-2"
-                                         t-on-dragover="onDragOverZone"
-                                         t-on-drop="(ev) => this.onDropZone('filters', ev)">
-                                        <span t-if="!(spec.filters and spec.filters.length)" class="text-muted">Drop fields here</span>
-                                        <div t-foreach="spec.filters or []" t-as="filter" t-key="filter_index"
-                                             class="d-flex align-items-center gap-1 mb-1">
-                                            <span class="badge text-bg-warning text-dark"><t t-esc="fieldLabel(filter.field)"/></span>
-                                            <select class="form-select form-select-sm w-auto"
-                                                    t-on-change="(ev) => this.updateFilter(filter_index, {operator: ev.target.value})">
-                                                <option t-foreach="operators" t-as="op" t-key="op[0]"
-                                                        t-att-value="op[0]" t-att-selected="filter.operator === op[0]">
-                                                    <t t-esc="op[1]"/>
-                                                </option>
-                                            </select>
-                                            <input type="text" class="form-control form-control-sm w-auto"
-                                                   t-att-value="filter.value"
-                                                   t-on-change="(ev) => this.updateFilter(filter_index, {value: ev.target.value})"/>
-                                            <a href="#" class="text-danger" t-on-click.prevent="() => this.removeFromList('filters', filter_index)">×</a>
-                                        </div>
-                                    </div>
+                        <div class="col">
+                            <h6>Filters</h6>
+                            <AutoComplete
+                                value="''"
+                                placeholder="'Add field...'"
+                                sources="fieldSources"
+                                onSelect="(option) => this.onZoneFieldSelect('filters', option)"
+                                autoSelect="true"
+                                resetOnSelect="true"
+                            />
+                            <div class="o_sql_zone_box border rounded p-2">
+                                <span t-if="!(spec.filters and spec.filters.length)" class="text-muted">Drop fields here</span>
+                                <div t-foreach="spec.filters or []" t-as="filter" t-key="filter_index"
+                                     class="d-flex align-items-center gap-1 mb-1">
+                                    <span class="badge text-bg-warning text-dark"><t t-esc="fieldLabel(filter.field)"/></span>
+                                    <select class="form-select form-select-sm w-auto"
+                                            t-on-change="(ev) => this.updateFilter(filter_index, {operator: ev.target.value})">
+                                        <option t-foreach="operators" t-as="op" t-key="op[0]"
+                                                t-att-value="op[0]" t-att-selected="filter.operator === op[0]">
+                                            <t t-esc="op[1]"/>
+                                        </option>
+                                    </select>
+                                    <input type="text" class="form-control form-control-sm w-auto"
+                                           t-att-value="filter.value"
+                                           t-on-change="(ev) => this.updateFilter(filter_index, {value: ev.target.value})"/>
+                                    <a href="#" class="text-danger" t-on-click.prevent="() => this.removeFromList('filters', filter_index)">×</a>
                                 </div>
                             </div>
                         </div>

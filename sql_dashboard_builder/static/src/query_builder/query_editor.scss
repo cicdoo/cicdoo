@@ -5,12 +5,7 @@
 }
 
 .o_sql_query_editor {
-    .o_sql_field_chip {
-        cursor: grab;
-        user-select: none;
-    }
-
-    .o_sql_dropzone {
+    .o_sql_zone_box {
         min-height: 60px;
         background-color: var(--o-view-background-color, #fff);
     }
