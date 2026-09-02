@@ -28,6 +28,7 @@ class SqlDashboardWidget(models.Model):
         ('polarArea', 'Polar Area Chart'),
         ('bubble', 'Bubble Chart'),
         ('scatter', 'Scatter Chart'),
+        ('gauge', 'Gauge Chart'),
     ], required=True, default='table')
     column_index = fields.Integer(default=0)
     sequence = fields.Integer(default=10)
@@ -76,6 +77,21 @@ class SqlDashboardWidget(models.Model):
             value = rows[0].get(key) if rows and key else None
             label = next((c['label'] for c in columns if c['key'] == key), key)
             return {'value': value, 'label': label, 'format': config.get('kpi_format') or 'number'}
+
+        if self.widget_type == 'gauge':
+            measure_keys = [c['key'] for c in columns if c.get('type') == 'measure']
+            if not measure_keys and columns:
+                measure_keys = [columns[-1]['key']]
+            configured = (config.get('measures') or [None])[0]
+            key = configured or (measure_keys[0] if measure_keys else None)
+            value = rows[0].get(key) if rows and key else None
+            label = next((c['label'] for c in columns if c['key'] == key), key)
+            return {
+                'value': value,
+                'label': label,
+                'min': config.get('gauge_min', 0),
+                'max': config.get('gauge_max', 100),
+            }
 
         if self.widget_type in ('scatter', 'bubble'):
             x_key = config.get('x_measure')

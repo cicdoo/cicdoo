@@ -46,6 +46,17 @@ export class AddWidgetDialog extends Component {
             yMeasure: config.y_measure || null,
             rMeasure: config.r_measure || null,
             seriesField: config.series_field || null,
+            gaugeMin: config.gauge_min ?? 0,
+            gaugeMax: config.gauge_max ?? 100,
+            gaugeUnit: config.gauge_unit || "",
+            gaugeTrackColor: config.gauge_track_color || "#eaeaea",
+            gaugeThresholds: config.gauge_thresholds
+                ? config.gauge_thresholds.map((t) => ({ ...t }))
+                : [
+                      { upTo: 70, color: "#8cd610" },
+                      { upTo: 90, color: "#efc600" },
+                      { upTo: 100, color: "#e71831" },
+                  ],
         });
         onWillStart(async () => {
             this.state.queries = await this.orm.searchRead(
@@ -74,6 +85,7 @@ export class AddWidgetDialog extends Component {
             ["polarArea", _t("Polar Area Chart")],
             ["bubble", _t("Bubble Chart")],
             ["scatter", _t("Scatter Chart")],
+            ["gauge", _t("Gauge Chart")],
         ];
     }
 
@@ -264,6 +276,33 @@ export class AddWidgetDialog extends Component {
         this.state.seriesField = ev.target.value || null;
     }
 
+    onChangeGaugeMeasure(ev) {
+        this.state.measureKeys = ev.target.value ? [ev.target.value] : [];
+    }
+
+    onChangeGaugeMin(ev) {
+        this.state.gaugeMin = parseFloat(ev.target.value);
+    }
+
+    onChangeGaugeMax(ev) {
+        this.state.gaugeMax = parseFloat(ev.target.value);
+    }
+
+    onChangeGaugeUnit(ev) {
+        this.state.gaugeUnit = ev.target.value;
+    }
+
+    onChangeGaugeTrackColor(ev) {
+        this.state.gaugeTrackColor = ev.target.value;
+    }
+
+    onChangeGaugeThreshold(index, field, ev) {
+        const value = field === "upTo" ? parseFloat(ev.target.value) : ev.target.value;
+        this.state.gaugeThresholds = this.state.gaugeThresholds.map((t, i) =>
+            i === index ? { ...t, [field]: value } : t
+        );
+    }
+
     buildConfig() {
         if (this.state.widgetType === "table") {
             return {};
@@ -272,6 +311,19 @@ export class AddWidgetDialog extends Component {
             return {
                 measures: this.state.measureKeys.slice(0, 1),
                 kpi_format: this.state.kpiFormat,
+            };
+        }
+        if (this.state.widgetType === "gauge") {
+            return {
+                measures: this.state.measureKeys.slice(0, 1),
+                gauge_min: this.state.gaugeMin,
+                gauge_max: this.state.gaugeMax,
+                gauge_unit: this.state.gaugeUnit,
+                gauge_track_color: this.state.gaugeTrackColor,
+                gauge_thresholds: this.state.gaugeThresholds.map((t) => ({
+                    upTo: t.upTo,
+                    color: t.color,
+                })),
             };
         }
         if (this.isPointChart) {

@@ -147,6 +147,54 @@
                         </div>
                     </t>
 
+                    <t t-if="state.widgetType === 'gauge'">
+                        <div>
+                            <label class="form-label">Measure</label>
+                            <select class="form-select" t-on-change="onChangeGaugeMeasure">
+                                <option value="">-</option>
+                                <option t-foreach="measureColumns" t-as="c" t-key="c.key" t-att-value="c.key"
+                                        t-att-selected="state.measureKeys[0] === c.key">
+                                    <t t-esc="c.label"/>
+                                </option>
+                            </select>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <div class="flex-fill">
+                                <label class="form-label">Min</label>
+                                <input type="number" class="form-control" t-att-value="state.gaugeMin"
+                                       t-on-change="onChangeGaugeMin"/>
+                            </div>
+                            <div class="flex-fill">
+                                <label class="form-label">Max</label>
+                                <input type="number" class="form-control" t-att-value="state.gaugeMax"
+                                       t-on-change="onChangeGaugeMax"/>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="form-label">Unit suffix (e.g. %)</label>
+                            <input type="text" class="form-control" t-att-value="state.gaugeUnit"
+                                   t-on-change="onChangeGaugeUnit"/>
+                        </div>
+                        <div>
+                            <label class="form-label">Track color</label>
+                            <input type="color" class="form-control form-control-color" t-att-value="state.gaugeTrackColor"
+                                   t-on-change="onChangeGaugeTrackColor"/>
+                        </div>
+                        <div>
+                            <label class="form-label fw-bold mb-1">Thresholds</label>
+                            <div t-foreach="state.gaugeThresholds" t-as="th" t-key="th_index" class="d-flex align-items-center gap-2 mb-1">
+                                <input type="color" class="form-control form-control-color"
+                                       t-att-value="th.color"
+                                       t-on-change="(ev) => this.onChangeGaugeThreshold(th_index, 'color', ev)"/>
+                                <span>up to</span>
+                                <input type="number" class="form-control"
+                                       t-att-value="th.upTo"
+                                       t-att-disabled="th_index === state.gaugeThresholds.length - 1"
+                                       t-on-change="(ev) => this.onChangeGaugeThreshold(th_index, 'upTo', ev)"/>
+                            </div>
+                        </div>
+                    </t>
+
                     <t t-if="isChart">
                         <div class="o_sql_dashboard_chart_options border-top pt-2 mt-1">
                             <label class="form-label fw-bold mb-1">Chart Options</label>

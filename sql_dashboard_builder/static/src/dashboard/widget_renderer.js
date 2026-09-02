@@ -5,7 +5,7 @@ import { getColor } from "@web/core/colors/colors";
 import { formatFloat } from "@web/core/utils/numbers";
 import { Component, onWillStart, onWillUpdateProps, useEffect, useRef, useState } from "@odoo/owl";
 
-const CHARTJS_TYPES = ["bar", "line", "pie", "doughnut", "radar", "polarArea", "bubble", "scatter"];
+const CHARTJS_TYPES = ["bar", "line", "pie", "doughnut", "radar", "polarArea", "bubble", "scatter", "gauge"];
 const RADIAL_TYPES = ["pie", "doughnut", "polarArea", "radar"];
 const SCALED_TYPES = ["bar", "line", "scatter", "bubble"];
 const SLICE_TYPES = ["pie", "doughnut", "polarArea"];
@@ -13,6 +13,35 @@ const CSV_FORMULA_PREFIXES = ["=", "+", "-", "@"];
 
 function formatPercentage(value) {
     return `${formatFloat((value || 0) * 100, { trailingZeros: false, thousandsSep: "" })}%`;
+}
+
+let gaugePluginRegistered = false;
+function ensureGaugePlugin() {
+    if (gaugePluginRegistered) {
+        return;
+    }
+    Chart.register({
+        id: "gaugeCenterLabel",
+        beforeDraw(chart) {
+            const opts = chart.config.options.plugins.gaugeCenterLabel;
+            if (!opts) {
+                return;
+            }
+            const { ctx, chartArea } = chart;
+            const x = (chartArea.left + chartArea.right) / 2;
+            const y = chartArea.bottom - (chartArea.bottom - chartArea.top) * 0.1;
+            ctx.save();
+            ctx.textAlign = "center";
+            ctx.fillStyle = opts.valueColor;
+            ctx.font = "bold 28px sans-serif";
+            ctx.fillText(opts.valueText, x, y);
+            ctx.fillStyle = opts.labelColor;
+            ctx.font = "12px sans-serif";
+            ctx.fillText(opts.labelText, x, y + 18);
+            ctx.restore();
+        },
+    });
+    gaugePluginRegistered = true;
 }
 
 export class SqlDashboardWidgetRenderer extends Component {
@@ -199,6 +228,49 @@ export class SqlDashboardWidgetRenderer extends Component {
                         },
                     },
                     scales: { y: { beginAtZero: config.beginAtZero ?? true } },
+                },
+            });
+            return;
+        }
+
+        if (widget_type === "gauge") {
+            ensureGaugePlugin();
+            const min = config.gauge_min ?? 0;
+            const max = config.gauge_max ?? 100;
+            const value = Math.min(Math.max(data.value ?? min, min), max);
+            const thresholds = config.gauge_thresholds || [
+                { upTo: 70, color: "rgb(140, 214, 16)" },
+                { upTo: 90, color: "rgb(239, 198, 0)" },
+                { upTo: max, color: "rgb(231, 24, 49)" },
+            ];
+            const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+            const band = thresholds.find((t) => pct <= t.upTo) || thresholds[thresholds.length - 1];
+            const unit = config.gauge_unit ?? "";
+            this.chart = new Chart(this.canvasRef.el, {
+                type: "doughnut",
+                data: {
+                    datasets: [{
+                        data: [value - min, max - value],
+                        backgroundColor: [band.color, config.gauge_track_color || "rgb(234, 234, 234)"],
+                        borderWidth: 0,
+                    }],
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    aspectRatio: 2,
+                    circumference: 180,
+                    rotation: -90,
+                    cutout: "70%",
+                    plugins: {
+                        legend: { display: false },
+                        gaugeCenterLabel: {
+                            valueText: `${formatFloat(value, { digits: [69, 2] })}${unit}`,
+                            labelText: data.label || "",
+                            valueColor: band.color,
+                            labelColor: "#888",
+                        },
+                    },
                 },
             });
             return;
