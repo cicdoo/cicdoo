@@ -19,13 +19,26 @@
         gap: 16px;
         min-height: 60px;
     }
+
+    @include media-breakpoint-down(md) {
+        .o_sql_dashboard_column { grid-column: 1 / -1 !important; }
+    }
 }
 
 .o_sql_dashboard_widget {
     &.o_sql_dashboard_size_s { min-height: 180px; }
     &.o_sql_dashboard_size_m { min-height: 280px; }
     &.o_sql_dashboard_size_l { min-height: 400px; }
-    &.o_sql_dashboard_size_full { min-height: 280px; grid-column: 1 / -1; }
+    &.o_sql_dashboard_size_full { min-height: 280px; }
+
+    &.o_sql_dashboard_size_s .o_sql_dashboard_chart_wrapper { height: 140px; }
+    &.o_sql_dashboard_size_m .o_sql_dashboard_chart_wrapper { height: 220px; }
+    &.o_sql_dashboard_size_l .o_sql_dashboard_chart_wrapper { height: 340px; }
+    &.o_sql_dashboard_size_full .o_sql_dashboard_chart_wrapper { height: 260px; }
+
+    &.o_sql_dashboard_size_s .o_sql_dashboard_kpi_value { font-size: 1.75rem; }
+    &.o_sql_dashboard_size_l .o_sql_dashboard_kpi_value,
+    &.o_sql_dashboard_size_full .o_sql_dashboard_kpi_value { font-size: 3rem; }
 
     cursor: grab;
 

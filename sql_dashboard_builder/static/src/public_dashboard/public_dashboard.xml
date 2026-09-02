@@ -8,11 +8,12 @@
             <t t-if="state.loaded and !state.error">
                 <div class="o_sql_dashboard_columns"
                      t-attf-style="--o-sql-dashboard-columns: {{state.columns.length}};">
-                    <div t-foreach="state.columns" t-as="column" t-key="column_index"
-                         class="o_sql_dashboard_column">
-                        <div t-foreach="column" t-as="widget" t-key="widget.id"
-                             t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{widget.size}}">
-                            <SqlDashboardWidgetRenderer widget="widget"/>
+                    <div t-foreach="renderSegments" t-as="segment" t-key="segment_index"
+                         t-attf-class="o_sql_dashboard_column {{segment.isFull ? 'o_sql_dashboard_column_full' : ''}}"
+                         t-attf-style="grid-column: {{segment.isFull ? '1 / -1' : segment.column_index + 1}};">
+                        <div t-foreach="segment.items" t-as="item" t-key="item.widget.id"
+                             t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{item.widget.size}}">
+                            <SqlDashboardWidgetRenderer widget="item.widget"/>
                         </div>
                     </div>
                 </div>

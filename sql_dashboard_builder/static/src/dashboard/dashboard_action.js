@@ -126,6 +126,25 @@ export class SqlDashboardAction extends Component {
         return Array.from({ length: this.state.columnCount }, (_, i) => i);
     }
 
+    get renderSegments() {
+        const segments = [];
+        this.state.columns.forEach((column, column_index) => {
+            let current = null;
+            column.forEach((widget, widget_index) => {
+                const isFull = widget.size === "full";
+                if (!current || isFull) {
+                    current = { column_index, isFull, items: [] };
+                    segments.push(current);
+                }
+                current.items.push({ widget, widget_index });
+                if (isFull) {
+                    current = null;
+                }
+            });
+        });
+        return segments;
+    }
+
     onChangeWidgetColumn(colIdx, idx, ev) {
         const toColIdx = parseInt(ev.target.value, 10);
         if (toColIdx === colIdx) {

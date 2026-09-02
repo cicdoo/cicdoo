@@ -44,6 +44,25 @@ export class PublicDashboard extends Component {
         }
         return columns;
     }
+
+    get renderSegments() {
+        const segments = [];
+        this.state.columns.forEach((column, column_index) => {
+            let current = null;
+            column.forEach((widget) => {
+                const isFull = widget.size === "full";
+                if (!current || isFull) {
+                    current = { column_index, isFull, items: [] };
+                    segments.push(current);
+                }
+                current.items.push({ widget });
+                if (isFull) {
+                    current = null;
+                }
+            });
+        });
+        return segments;
+    }
 }
 
 registry.category("services").add("sql_dashboard.public_dashboard", {

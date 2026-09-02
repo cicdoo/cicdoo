@@ -24,47 +24,49 @@
                 <t t-elif="state.loaded">
                     <div class="o_sql_dashboard_columns"
                          t-attf-style="--o-sql-dashboard-columns: {{state.columnCount}};">
-                        <div t-foreach="state.columns" t-as="column" t-key="column_index"
-                             class="o_sql_dashboard_column" t-att-data-idx="column_index">
-                            <div t-foreach="column" t-as="widget" t-key="widget.id"
-                                 t-att-data-idx="widget_index"
-                                 t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{widget.size}}">
+                        <div t-foreach="renderSegments" t-as="segment" t-key="segment_index"
+                             t-att-data-idx="segment.column_index"
+                             t-attf-class="o_sql_dashboard_column {{segment.isFull ? 'o_sql_dashboard_column_full' : ''}}"
+                             t-attf-style="grid-column: {{segment.isFull ? '1 / -1' : segment.column_index + 1}};">
+                            <div t-foreach="segment.items" t-as="item" t-key="item.widget.id"
+                                 t-att-data-idx="item.widget_index"
+                                 t-attf-class="o_sql_dashboard_widget o_sql_dashboard_size_{{item.widget.size}}">
                                 <div class="o_sql_dashboard_widget_toolbar d-flex flex-wrap justify-content-end gap-1 px-2 pt-1">
                                     <select class="form-select form-select-sm w-auto"
-                                            t-on-change="(ev) => this.setWidgetSize(widget, ev)">
-                                        <option value="s" t-att-selected="widget.size === 's'">S</option>
-                                        <option value="m" t-att-selected="widget.size === 'm'">M</option>
-                                        <option value="l" t-att-selected="widget.size === 'l'">L</option>
-                                        <option value="full" t-att-selected="widget.size === 'full'">Full</option>
+                                            t-on-change="(ev) => this.setWidgetSize(item.widget, ev)">
+                                        <option value="s" t-att-selected="item.widget.size === 's'">S</option>
+                                        <option value="m" t-att-selected="item.widget.size === 'm'">M</option>
+                                        <option value="l" t-att-selected="item.widget.size === 'l'">L</option>
+                                        <option value="full" t-att-selected="item.widget.size === 'full'">Full</option>
                                     </select>
                                     <select t-if="state.columnCount > 1"
                                             class="form-select form-select-sm w-auto"
-                                            t-on-change="(ev) => this.onChangeWidgetColumn(column_index, widget_index, ev)"
+                                            t-on-change="(ev) => this.onChangeWidgetColumn(segment.column_index, item.widget_index, ev)"
                                             title="Move to column">
                                         <option t-foreach="columnRange" t-as="c" t-key="c" t-att-value="c"
-                                                t-att-selected="c === column_index">
+                                                t-att-selected="c === segment.column_index">
                                             Column <t t-esc="c + 1"/>
                                         </option>
                                     </select>
                                     <select class="form-select form-select-sm w-auto"
-                                            t-on-change="(ev) => this.onChangePosition(column_index, widget_index, ev)"
+                                            t-on-change="(ev) => this.onChangePosition(segment.column_index, item.widget_index, ev)"
                                             title="Move to position">
-                                        <option t-foreach="column" t-as="opt" t-key="opt_index" t-att-value="opt_index"
-                                                t-att-selected="opt_index === widget_index">
+                                        <option t-foreach="state.columns[segment.column_index]" t-as="opt" t-key="opt_index" t-att-value="opt_index"
+                                                t-att-selected="opt_index === item.widget_index">
                                             Position <t t-esc="opt_index + 1"/>
                                         </option>
                                     </select>
                                     <button class="btn btn-sm btn-link fa fa-pencil"
-                                            t-on-click="() => this.editWidget(column_index, widget_index)"
+                                            t-on-click="() => this.editWidget(segment.column_index, item.widget_index)"
                                             title="Edit"/>
                                     <button class="btn btn-sm btn-link fa fa-refresh"
-                                            t-on-click="() => this.refreshWidget(column_index, widget_index)"
+                                            t-on-click="() => this.refreshWidget(segment.column_index, item.widget_index)"
                                             title="Refresh"/>
                                     <button class="btn btn-sm btn-link fa fa-trash-o text-danger"
-                                            t-on-click="() => this.removeWidget(column_index, widget_index)"
+                                            t-on-click="() => this.removeWidget(segment.column_index, item.widget_index)"
                                             title="Remove"/>
                                 </div>
-                                <SqlDashboardWidgetRenderer widget="widget"/>
+                                <SqlDashboardWidgetRenderer widget="item.widget"/>
                             </div>
                         </div>
                     </div>
