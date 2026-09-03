@@ -8,6 +8,9 @@
                 <field name="name"/>
                 <field name="column_count"/>
                 <field name="share_count"/>
+                <button name="action_open_dashboard" type="object"
+                        string="Open Dashboard" icon="fa-external-link"
+                        class="btn-link"/>
             </list>
         </field>
     </record>
