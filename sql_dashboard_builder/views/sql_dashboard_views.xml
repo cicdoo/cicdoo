@@ -20,10 +20,6 @@
         <field name="model">sql.dashboard.dashboard</field>
         <field name="arch" type="xml">
             <form string="Dashboard">
-                <header>
-                    <button name="action_open_dashboard" type="object" string="Open Dashboard"
-                            class="oe_highlight"/>
-                </header>
                 <sheet>
                     <div class="oe_button_box" name="button_box">
                         <button name="action_view_shares" type="object"
