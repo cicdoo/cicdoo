@@ -1,0 +1,133 @@
+.o_brekupa_planner_board {
+    padding: 0.5rem;
+
+    .o_brekupa_toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        margin-bottom: 0.75rem;
+    }
+
+    .o_brekupa_toolbar_nav {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        font-weight: 600;
+    }
+
+    .o_brekupa_published_at {
+        width: 100%;
+    }
+
+    .o_brekupa_board_scroll {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .o_brekupa_board_table {
+        width: 100%;
+        min-width: 720px;
+        border-collapse: collapse;
+
+        th, td {
+            border: 1px solid #e5e7eb;
+            padding: 0.35rem;
+            vertical-align: top;
+        }
+
+        thead th {
+            background: #f9fafb;
+            text-align: left;
+            font-size: 0.85rem;
+
+            .o_brekupa_day_date {
+                display: block;
+                font-weight: 400;
+                color: #6b7280;
+                font-size: 0.75rem;
+            }
+        }
+
+        .o_brekupa_engineer_col {
+            min-width: 110px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .o_brekupa_engineer_dot {
+            display: inline-block;
+            width: 0.6rem;
+            height: 0.6rem;
+            border-radius: 50%;
+            margin-right: 0.35rem;
+        }
+    }
+
+    .o_brekupa_job_block {
+        --o-brekupa-block-height: 44px;
+        min-height: var(--o-brekupa-block-height);
+        border-left: 4px solid #9ca3af;
+        background: #f3f4f6;
+        border-radius: 4px;
+        padding: 0.25rem 0.4rem;
+        margin-bottom: 0.25rem;
+        cursor: pointer;
+        font-size: 0.8rem;
+
+        &:hover, &.o_brekupa_job_block_open {
+            background: #e5e7eb;
+        }
+
+        .o_brekupa_job_block_time {
+            font-weight: 600;
+            font-size: 0.75rem;
+            color: #374151;
+        }
+
+        .o_brekupa_job_block_title {
+            font-size: 0.8rem;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+    }
+
+    .o_brekupa_job_detail {
+        position: sticky;
+        bottom: 0;
+        margin-top: 1rem;
+    }
+}
+
+// Tablet and up: give the board more breathing room, wider columns.
+@media (min-width: 768px) {
+    .o_brekupa_planner_board {
+        padding: 1rem 1.5rem;
+
+        .o_brekupa_board_table {
+            min-width: 100%;
+        }
+    }
+}
+
+// Desktop: the detail panel docks to the side instead of stacking below.
+@media (min-width: 1200px) {
+    .o_brekupa_planner_board {
+        display: grid;
+        grid-template-columns: 1fr 340px;
+        column-gap: 1.5rem;
+        align-items: start;
+
+        .o_brekupa_toolbar, .o_brekupa_board_scroll {
+            grid-column: 1;
+        }
+
+        .o_brekupa_job_detail {
+            grid-column: 2;
+            grid-row: 1 / span 2;
+            position: sticky;
+            top: 1rem;
+        }
+    }
+}

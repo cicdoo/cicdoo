@@ -1,0 +1,116 @@
+.o_brekupa_engineer_app {
+    max-width: 100%;
+    padding: 0.5rem;
+    font-size: 1rem;
+
+    .o_brekupa_section_title {
+        margin: 1rem 0 0.5rem;
+        font-size: 1rem;
+        text-transform: uppercase;
+        color: #6b7280;
+    }
+
+    .o_brekupa_job_row {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.9rem 0.5rem;
+        border-bottom: 1px solid #e5e7eb;
+        cursor: pointer;
+
+        &.o_brekupa_job_row_muted {
+            opacity: 0.7;
+        }
+
+        .o_brekupa_job_row_time {
+            font-weight: 700;
+            min-width: 3.2rem;
+        }
+
+        .o_brekupa_job_row_body {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .o_brekupa_job_row_title {
+            font-weight: 600;
+        }
+
+        .o_brekupa_job_row_sub {
+            color: #6b7280;
+            font-size: 0.85rem;
+        }
+    }
+
+    .o_brekupa_job_detail_page {
+        padding: 0.5rem 0.25rem 5rem;
+
+        .o_brekupa_back_btn {
+            padding-left: 0;
+        }
+
+        .o_brekupa_job_meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            color: #6b7280;
+            margin-bottom: 0.5rem;
+        }
+
+        .o_brekupa_job_section {
+            margin-top: 1.25rem;
+
+            h5 {
+                font-size: 0.85rem;
+                text-transform: uppercase;
+                color: #6b7280;
+            }
+        }
+
+        .o_brekupa_job_extra {
+            display: flex;
+            gap: 0.5rem;
+        }
+    }
+
+    // Buttons sized for glove-off, one-handed use outdoors.
+    .o_brekupa_action_bar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+        gap: 0.5rem;
+        padding: 0.75rem;
+        background: #fff;
+        border-top: 1px solid #e5e7eb;
+        flex-wrap: wrap;
+
+        .btn {
+            flex: 1 1 45%;
+            min-height: 3rem;
+        }
+    }
+}
+
+// Tablet/desktop: content reads as a centered column, action bar stops
+// spanning the full viewport width.
+@media (min-width: 768px) {
+    .o_brekupa_engineer_app {
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 1.5rem;
+
+        .o_brekupa_action_bar {
+            position: static;
+            border-top: none;
+            margin-top: 1.5rem;
+            padding: 0;
+
+            .btn {
+                flex: 0 1 auto;
+                min-width: 10rem;
+            }
+        }
+    }
+}

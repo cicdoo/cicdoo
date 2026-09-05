@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="planner_page" name="Brekupa Planning Board">
+        <t t-call="web.frontend_layout">
+            <t t-set="pageName" t-value="'o_brekupa_planner'"/>
+            <t t-set="no_footer" t-value="True"/>
+            <div id="brekupa_planner_root" t-att-data-props="json.dumps(props)"/>
+        </t>
+    </template>
+
+    <template id="engineer_page" name="Brekupa Engineer App">
+        <t t-call="web.frontend_layout">
+            <t t-set="pageName" t-value="'o_brekupa_engineer'"/>
+            <t t-set="no_footer" t-value="True"/>
+            <div id="brekupa_engineer_root" t-att-data-props="json.dumps(props)"/>
+        </t>
+    </template>
+
+    <template id="warehouse_page" name="Brekupa Warehouse Board">
+        <t t-call="web.frontend_layout">
+            <t t-set="pageName" t-value="'o_brekupa_warehouse'"/>
+            <t t-set="no_footer" t-value="True"/>
+            <div id="brekupa_warehouse_root" t-att-data-props="json.dumps(props)"/>
+        </t>
+    </template>
+
+    <template id="tv_board_page" name="Brekupa TV Board">
+        <t t-call="web.frontend_layout">
+            <t t-set="pageName" t-value="'o_brekupa_tv_board'"/>
+            <t t-set="no_footer" t-value="True"/>
+            <div id="brekupa_tv_board_root" t-att-data-props="json.dumps(props)"/>
+        </t>
+    </template>
+</odoo>

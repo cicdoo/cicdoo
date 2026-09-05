@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="brekupa_planner.StatusBadge">
+        <span t-attf-class="o_brekupa_status_badge o_brekupa_status_badge_{{props.size}}"
+              t-attf-style="--o-brekupa-status-color: {{props.color}};"
+              t-att-title="props.label">
+            <i t-attf-class="bi {{props.icon}}"/>
+            <span class="o_brekupa_status_label" t-esc="props.label"/>
+        </span>
+    </t>
+
+</templates>

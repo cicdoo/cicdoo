@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_open_planner_board" model="ir.actions.act_url">
+        <field name="name">Planning Board</field>
+        <field name="url">/brekupa/planner</field>
+        <field name="target">self</field>
+    </record>
+
+    <record id="action_open_engineer_app" model="ir.actions.act_url">
+        <field name="name">My Jobs</field>
+        <field name="url">/brekupa/engineer</field>
+        <field name="target">self</field>
+    </record>
+
+    <record id="action_open_warehouse_board" model="ir.actions.act_url">
+        <field name="name">Warehouse Board</field>
+        <field name="url">/brekupa/warehouse</field>
+        <field name="target">self</field>
+    </record>
+
+    <menuitem id="menu_brekupa_planner_root" name="Brekupa Planner" sequence="60"
+              groups="group_brekupa_admin,group_brekupa_planner,group_brekupa_dispatcher_viewer,group_brekupa_engineer,group_brekupa_warehouse"
+              web_icon="brekupa_planner,static/description/icon.png"/>
+
+    <menuitem id="menu_brekupa_planner_board" name="Planning Board" parent="menu_brekupa_planner_root"
+              action="action_open_planner_board" sequence="10"
+              groups="group_brekupa_admin,group_brekupa_planner,group_brekupa_dispatcher_viewer"/>
+
+    <menuitem id="menu_brekupa_engineer_app" name="My Jobs" parent="menu_brekupa_planner_root"
+              action="action_open_engineer_app" sequence="20"
+              groups="group_brekupa_engineer"/>
+
+    <menuitem id="menu_brekupa_warehouse_board" name="Warehouse Board" parent="menu_brekupa_planner_root"
+              action="action_open_warehouse_board" sequence="30"
+              groups="group_brekupa_warehouse"/>
+
+    <menuitem id="menu_brekupa_configuration" name="Configuration" parent="menu_brekupa_planner_root"
+              sequence="90" groups="group_brekupa_admin,group_brekupa_planner"/>
+    <menuitem id="menu_brekupa_job" name="Jobs" parent="menu_brekupa_configuration"
+              action="action_brekupa_job" sequence="10"/>
+    <menuitem id="menu_brekupa_equipment" name="Equipment" parent="menu_brekupa_configuration"
+              action="action_brekupa_equipment" sequence="20"/>
+    <menuitem id="menu_brekupa_engineer_profile" name="Engineer Colors" parent="menu_brekupa_configuration"
+              action="action_brekupa_engineer_profile" sequence="30"/>
+    <menuitem id="menu_brekupa_board_snapshot" name="TV Board Link" parent="menu_brekupa_configuration"
+              action="action_brekupa_board_snapshot" sequence="40" groups="group_brekupa_admin"/>
+</odoo>

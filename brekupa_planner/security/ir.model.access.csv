@@ -1,0 +1,16 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_brekupa_job_admin,brekupa.job admin,model_brekupa_job,group_brekupa_admin,1,1,1,1
+access_brekupa_job_planner,brekupa.job planner,model_brekupa_job,group_brekupa_planner,1,1,1,1
+access_brekupa_job_dispatcher,brekupa.job dispatcher viewer,model_brekupa_job,group_brekupa_dispatcher_viewer,1,0,0,0
+access_brekupa_job_engineer,brekupa.job engineer,model_brekupa_job,group_brekupa_engineer,1,1,0,0
+access_brekupa_job_equipment_line_admin,brekupa.job.equipment.line admin,model_brekupa_job_equipment_line,group_brekupa_admin,1,1,1,1
+access_brekupa_job_equipment_line_planner,brekupa.job.equipment.line planner,model_brekupa_job_equipment_line,group_brekupa_planner,1,1,1,1
+access_brekupa_job_equipment_line_engineer,brekupa.job.equipment.line engineer,model_brekupa_job_equipment_line,group_brekupa_engineer,1,0,0,0
+access_brekupa_equipment_admin,brekupa.equipment admin,model_brekupa_equipment,group_brekupa_admin,1,1,1,1
+access_brekupa_equipment_planner,brekupa.equipment planner,model_brekupa_equipment,group_brekupa_planner,1,1,1,1
+access_brekupa_equipment_engineer,brekupa.equipment engineer,model_brekupa_equipment,group_brekupa_engineer,1,0,0,0
+access_brekupa_equipment_dispatcher,brekupa.equipment dispatcher viewer,model_brekupa_equipment,group_brekupa_dispatcher_viewer,1,0,0,0
+access_brekupa_engineer_profile_admin,brekupa.engineer.profile admin,model_brekupa_engineer_profile,group_brekupa_admin,1,1,1,1
+access_brekupa_engineer_profile_planner,brekupa.engineer.profile planner,model_brekupa_engineer_profile,group_brekupa_planner,1,1,1,0
+access_brekupa_board_snapshot_admin,brekupa.board.snapshot admin,model_brekupa_board_snapshot,group_brekupa_admin,1,1,1,1
+access_brekupa_board_snapshot_planner,brekupa.board.snapshot planner,model_brekupa_board_snapshot,group_brekupa_planner,1,1,1,0
