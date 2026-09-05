@@ -1,8 +1,11 @@
 import datetime
+from urllib.parse import urlencode
 
 from odoo import _, fields, http
 from odoo.exceptions import AccessError
 from odoo.http import request
+
+from odoo.addons.brekupa_planner.models.brekupa_job import STATE_INFO
 
 ADMIN = 'brekupa_planner.group_brekupa_admin'
 PLANNER = 'brekupa_planner.group_brekupa_planner'
@@ -79,11 +82,12 @@ class BrekupaPlannerController(http.Controller):
     # ---------------------------------------------------------------
 
     @http.route('/brekupa/planner', type='http', auth='user', website=False)
-    def planner_page(self, week=None, job_type=None, **kwargs):
+    def planner_page(self, week=None, job_type=None, view=None, engineer_id=None, state=None, q=None, **kwargs):
         if not _has_group(ADMIN, PLANNER, DISPATCHER):
             raise request.not_found()
 
         job_type = job_type if job_type in ('service', 'project') else 'all'
+        view_mode = view if view in ('grid', 'list') else 'grid'
         monday = _parse_monday(week)
         days = _week_days(monday)
 
@@ -94,6 +98,15 @@ class BrekupaPlannerController(http.Controller):
         ]
         if job_type != 'all':
             domain.append(('job_type', '=', job_type))
+        if engineer_id:
+            if engineer_id == '0':
+                domain.append(('engineer_ids', '=', False))
+            else:
+                domain.append(('engineer_ids', 'in', [int(engineer_id)]))
+        if state and state in STATE_INFO:
+            domain.append(('state', '=', state))
+        if q:
+            domain += ['|', '|', ('partner_id.name', 'ilike', q), ('city', 'ilike', q), ('name', 'ilike', q)]
         jobs = request.env['brekupa.job'].search(domain)
         engineer_users = jobs.engineer_ids
         profiles = request.env['brekupa.engineer.profile'].sudo().search(
@@ -106,16 +119,47 @@ class BrekupaPlannerController(http.Controller):
         job_dicts = [self._job_to_planner_dict(job) for job in jobs]
         rows = _group_planner_rows(job_dicts, engineers, days)
 
+        all_engineers = self._active_engineers(request.env.company)
+        engineer_by_id = {e['id']: e for e in all_engineers}
+        state_choices = [
+            {'id': key, 'label': info['label'], 'color': info['color']}
+            for key, info in STATE_INFO.items()
+        ]
+
         snapshot = request.env['brekupa.board.snapshot'].sudo()._get_or_create_for_company(request.env.company)
+
+        base_params = {'week': monday.isoformat(), 'job_type': job_type, 'view': view_mode}
+        if engineer_id:
+            base_params['engineer_id'] = engineer_id
+        if state:
+            base_params['state'] = state
+        if q:
+            base_params['q'] = q
+
+        def _url(**overrides):
+            params = {k: v for k, v in {**base_params, **overrides}.items() if v not in (None, '')}
+            return '/brekupa/planner?' + urlencode(params)
 
         return request.render('brekupa_planner.planner_page', {
             'rows': rows,
             'jobs': job_dicts,
             'days': list(zip(days, [WEEKDAY_LABELS[d.weekday()] for d in days])),
             'job_type': job_type,
+            'view_mode': view_mode,
+            'engineer_filter': engineer_id or '',
+            'state_filter': state or '',
+            'q': q or '',
+            'all_engineers': all_engineers,
+            'engineer_by_id': engineer_by_id,
+            'state_choices': state_choices,
             'week_iso': monday.isoformat(),
-            'prev_week': (monday - datetime.timedelta(days=7)).isoformat(),
-            'next_week': (monday + datetime.timedelta(days=7)).isoformat(),
+            'prev_week_url': _url(week=(monday - datetime.timedelta(days=7)).isoformat()),
+            'next_week_url': _url(week=(monday + datetime.timedelta(days=7)).isoformat()),
+            'tab_all_url': _url(job_type='all'),
+            'tab_service_url': _url(job_type='service'),
+            'tab_project_url': _url(job_type='project'),
+            'view_grid_url': _url(view='grid'),
+            'view_list_url': _url(view='list'),
             'date_from': days[0].isoformat(),
             'date_to': days[-1].isoformat(),
             'can_publish': _has_group(ADMIN, PLANNER),
@@ -189,6 +233,41 @@ class BrekupaPlannerController(http.Controller):
             ],
             'jobs': [self._job_to_planner_dict(job) for job in jobs],
         }
+
+    @staticmethod
+    def _active_engineers(company):
+        """All users in the Engineer group for this company - not just those
+        with a job this week - so the filter dropdown and the assign picker
+        can offer an engineer even on a week where they have nothing planned yet."""
+        group = request.env.ref('brekupa_planner.group_brekupa_engineer')
+        users = group.users.filtered(lambda u: company in u.company_ids)
+        profiles = request.env['brekupa.engineer.profile'].sudo().search([('user_id', 'in', users.ids)])
+        color_by_user = {p.user_id.id: p.board_color for p in profiles}
+        return [
+            {'id': u.id, 'name': u.name, 'color': color_by_user.get(u.id, '#3B82F6')}
+            for u in users
+        ]
+
+    @http.route('/brekupa/planner/assign', type='json', auth='user')
+    def assign_job(self, job_id, engineer_ids=None, planned_date=None,
+                    planned_start=None, planned_duration=None, **kwargs):
+        _require_group(ADMIN, PLANNER)
+        job = request.env['brekupa.job'].browse(int(job_id)).exists()
+        if not job:
+            raise AccessError(_("Job not found."))
+        vals = {}
+        if engineer_ids is not None:
+            valid_engineers = request.env.ref('brekupa_planner.group_brekupa_engineer').users
+            ids = [int(i) for i in engineer_ids if int(i) in valid_engineers.ids]
+            vals['engineer_ids'] = [(6, 0, ids)]
+        if planned_date is not None:
+            vals['planned_date'] = fields.Date.from_string(planned_date) if planned_date else False
+        if planned_start is not None:
+            vals['planned_start'] = float(planned_start)
+        if planned_duration is not None:
+            vals['planned_duration'] = float(planned_duration)
+        job.write(vals)
+        return self._job_to_planner_dict(job)
 
     @staticmethod
     def _job_to_planner_dict(job):

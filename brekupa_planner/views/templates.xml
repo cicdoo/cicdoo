@@ -40,68 +40,68 @@
             </t>
             <body class="min-h-screen bg-gray-50 text-gray-900 antialiased">
                 <div class="mx-auto max-w-[1600px] p-3 md:p-6">
-                    <div class="mb-4 flex flex-wrap items-center gap-3">
-                        <div class="flex items-center gap-2 font-semibold">
-                            <a t-attf-href="/brekupa/planner?week=#{prev_week}&amp;job_type=#{job_type}"
-                               class="rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100">&#8249;</a>
-                            <span t-esc="'%s - %s' % (days[0][0].strftime('%d/%m'), days[-1][0].strftime('%d/%m'))"/>
-                            <a t-attf-href="/brekupa/planner?week=#{next_week}&amp;job_type=#{job_type}"
-                               class="rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100">&#8250;</a>
+                    <div class="mb-4 flex flex-col gap-3">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <div class="flex items-center gap-2 font-semibold">
+                                <a t-att-href="prev_week_url"
+                                   class="rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100">&#8249;</a>
+                                <span t-esc="'%s - %s' % (days[0][0].strftime('%d/%m'), days[-1][0].strftime('%d/%m'))"/>
+                                <a t-att-href="next_week_url"
+                                   class="rounded border border-gray-300 px-2 py-1 text-sm hover:bg-gray-100">&#8250;</a>
+                            </div>
+                            <div class="flex gap-1 rounded-lg border border-gray-300 p-0.5">
+                                <a t-att-href="tab_all_url"
+                                   t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'all' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Alles</a>
+                                <a t-att-href="tab_service_url"
+                                   t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'service' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Service</a>
+                                <a t-att-href="tab_project_url"
+                                   t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'project' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Project</a>
+                            </div>
+                            <div class="flex gap-1 rounded-lg border border-gray-300 p-0.5">
+                                <a t-att-href="view_grid_url"
+                                   t-attf-class="rounded-md px-3 py-1 text-sm #{view_mode == 'grid' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Rooster</a>
+                                <a t-att-href="view_list_url"
+                                   t-attf-class="rounded-md px-3 py-1 text-sm #{view_mode == 'list' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Lijst</a>
+                            </div>
+                            <button t-if="can_publish" type="button" id="brekupa-publish-btn"
+                                    t-att-data-date-from="date_from" t-att-data-date-to="date_to"
+                                    class="rounded-md bg-green-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-60">
+                                Publiceer bord
+                            </button>
+                            <span t-if="published_at" class="text-sm text-gray-500">
+                                Gepubliceerd: <t t-esc="published_at.strftime('%d/%m/%Y %H:%M')"/>
+                            </span>
                         </div>
-                        <div class="flex gap-1 rounded-lg border border-gray-300 p-0.5">
-                            <a t-attf-href="/brekupa/planner?week=#{week_iso}&amp;job_type=all"
-                               t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'all' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Alles</a>
-                            <a t-attf-href="/brekupa/planner?week=#{week_iso}&amp;job_type=service"
-                               t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'service' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Service</a>
-                            <a t-attf-href="/brekupa/planner?week=#{week_iso}&amp;job_type=project"
-                               t-attf-class="rounded-md px-3 py-1 text-sm #{job_type == 'project' and 'bg-blue-600 text-white' or 'text-gray-700 hover:bg-gray-100'}">Project</a>
-                        </div>
-                        <button t-if="can_publish" type="button" id="brekupa-publish-btn"
-                                t-att-data-date-from="date_from" t-att-data-date-to="date_to"
-                                class="rounded-md bg-green-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-green-700 disabled:opacity-60">
-                            Publiceer bord
-                        </button>
-                        <span t-if="published_at" class="text-sm text-gray-500">
-                            Gepubliceerd: <t t-esc="published_at.strftime('%d/%m/%Y %H:%M')"/>
-                        </span>
+
+                        <form method="get" class="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+                            <input type="hidden" name="week" t-att-value="week_iso"/>
+                            <input type="hidden" name="view" t-att-value="view_mode"/>
+                            <input type="hidden" name="job_type" t-att-value="job_type"/>
+                            <select name="engineer_id" class="rounded-md border border-gray-300 px-2 py-1.5 text-sm" onchange="this.form.submit()">
+                                <option value="">Alle monteurs</option>
+                                <option value="0" t-att-selected="engineer_filter == '0'">Niet toegewezen</option>
+                                <t t-foreach="all_engineers" t-as="eng">
+                                    <option t-att-value="eng['id']" t-att-selected="str(eng['id']) == engineer_filter" t-esc="eng['name']"/>
+                                </t>
+                            </select>
+                            <select name="state" class="rounded-md border border-gray-300 px-2 py-1.5 text-sm" onchange="this.form.submit()">
+                                <option value="">Alle statussen</option>
+                                <t t-foreach="state_choices" t-as="sc">
+                                    <option t-att-value="sc['id']" t-att-selected="sc['id'] == state_filter" t-esc="sc['label']"/>
+                                </t>
+                            </select>
+                            <input type="search" name="q" placeholder="Zoek klant, stad..." t-att-value="q"
+                                   class="rounded-md border border-gray-300 px-2 py-1.5 text-sm md:w-56"/>
+                            <button type="submit" class="rounded-md border border-gray-300 px-3 py-1.5 text-sm hover:bg-gray-100">Filter</button>
+                        </form>
                     </div>
 
-                    <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-                        <table class="w-full min-w-[720px] border-collapse text-sm">
-                            <thead>
-                                <tr class="bg-gray-50 text-left">
-                                    <th class="border-b border-gray-200 p-2 font-semibold">Monteur</th>
-                                    <th t-foreach="days" t-as="day" class="border-b border-gray-200 p-2 font-semibold">
-                                        <t t-esc="day[1]"/>
-                                        <span class="block text-xs font-normal text-gray-500" t-esc="day[0].strftime('%d/%m')"/>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <tr t-foreach="rows" t-as="row" class="align-top">
-                                    <td class="whitespace-nowrap border-b border-gray-100 p-2 font-semibold">
-                                        <span class="mr-1 inline-block h-2.5 w-2.5 rounded-full" t-attf-style="background-color: #{row['color']};"/>
-                                        <t t-esc="row['name']"/>
-                                    </td>
-                                    <td t-foreach="row['cells']" t-as="cell" class="min-w-[130px] border-b border-gray-100 p-2 align-top">
-                                        <div t-foreach="cell" t-as="job"
-                                             class="o-brekupa-job-block mb-1 cursor-pointer rounded border-l-4 bg-gray-100 p-1.5 hover:bg-gray-200"
-                                             t-attf-style="border-left-color: #{job['state_color']}; --o-brekupa-block-height: #{job['block_height_px']}px;"
-                                             t-attf-data-job-toggle="job-detail-#{job['id']}">
-                                            <div class="text-xs font-semibold text-gray-700" t-esc="format_float_time(job['start'])"/>
-                                            <div class="truncate text-xs" t-esc="job['city'] or job['partner']"/>
-                                            <t t-call="brekupa_planner.status_badge">
-                                                <t t-set="color" t-value="job['state_color']"/>
-                                                <t t-set="icon" t-value="job['state_icon']"/>
-                                                <t t-set="label" t-value="job['state_label']"/>
-                                                <t t-set="size" t-value="'sm'"/>
-                                            </t>
-                                        </div>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
+                    <t t-if="view_mode == 'grid'">
+                        <t t-call="brekupa_planner.planner_board_grid"/>
+                    </t>
+                    <t t-else="">
+                        <t t-call="brekupa_planner.planner_board_list"/>
+                    </t>
                 </div>
 
                 <!-- One detail overlay per unique job, opened/closed by a
@@ -129,6 +129,39 @@
                                     <label t-esc="'%s (x%s)' % (line['name'], line['qty'])"/>
                                 </div>
                             </div>
+
+                            <div t-if="can_publish" class="mt-4 border-t border-gray-200 pt-3">
+                                <h5 class="mb-2 text-xs font-semibold uppercase text-gray-500">Toewijzen</h5>
+                                <div class="grid grid-cols-2 gap-1 sm:grid-cols-3">
+                                    <t t-foreach="all_engineers" t-as="eng">
+                                        <label class="flex items-center gap-1.5 text-sm">
+                                            <input type="checkbox" class="h-4 w-4" t-att-value="eng['id']"
+                                                   t-att-checked="eng['id'] in job['engineer_ids']"
+                                                   data-assign-engineer="1"/>
+                                            <span t-esc="eng['name']"/>
+                                        </label>
+                                    </t>
+                                </div>
+                                <div class="mt-2 grid grid-cols-3 gap-2">
+                                    <label class="text-xs text-gray-500">Datum
+                                        <input type="date" class="mt-0.5 w-full rounded-md border border-gray-300 p-1.5 text-sm"
+                                               t-att-value="job['date']" data-assign-date="1"/>
+                                    </label>
+                                    <label class="text-xs text-gray-500">Start (u)
+                                        <input type="number" step="0.25" min="0" max="24" class="mt-0.5 w-full rounded-md border border-gray-300 p-1.5 text-sm"
+                                               t-att-value="job['start']" data-assign-start="1"/>
+                                    </label>
+                                    <label class="text-xs text-gray-500">Duur (u)
+                                        <input type="number" step="0.25" min="0" class="mt-0.5 w-full rounded-md border border-gray-300 p-1.5 text-sm"
+                                               t-att-value="job['duration']" data-assign-duration="1"/>
+                                    </label>
+                                </div>
+                                <button type="button" t-attf-data-assign-save="#{job['id']}"
+                                        class="mt-3 min-h-[2.75rem] w-full rounded-md bg-blue-600 font-semibold text-white hover:bg-blue-700">
+                                    Wijs toe
+                                </button>
+                            </div>
+
                             <a t-attf-href="/odoo/brekupa.job/#{job['id']}" target="_blank"
                                class="mt-3 inline-block text-sm text-blue-600 hover:underline">
                                 Open in backend
@@ -140,6 +173,92 @@
                 <script src="/brekupa_planner/static/src/planner_board/planner_board.js" defer="defer"></script>
             </body>
         </html>
+    </template>
+
+    <!-- Grid view: existing per-engineer x per-day matrix. Desktop-oriented,
+         horizontal-scroll on narrow screens. -->
+    <template id="planner_board_grid">
+        <div class="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+            <table class="w-full min-w-[720px] border-collapse text-sm">
+                <thead>
+                    <tr class="bg-gray-50 text-left">
+                        <th class="border-b border-gray-200 p-2 font-semibold">Monteur</th>
+                        <th t-foreach="days" t-as="day" class="border-b border-gray-200 p-2 font-semibold">
+                            <t t-esc="day[1]"/>
+                            <span class="block text-xs font-normal text-gray-500" t-esc="day[0].strftime('%d/%m')"/>
+                        </th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr t-foreach="rows" t-as="row" class="align-top">
+                        <td class="whitespace-nowrap border-b border-gray-100 p-2 font-semibold">
+                            <span class="mr-1 inline-block h-2.5 w-2.5 rounded-full" t-attf-style="background-color: #{row['color']};"/>
+                            <t t-esc="row['name']"/>
+                        </td>
+                        <td t-foreach="row['cells']" t-as="cell" class="min-w-[130px] border-b border-gray-100 p-2 align-top">
+                            <div t-foreach="cell" t-as="job"
+                                 class="o-brekupa-job-block mb-1 cursor-pointer rounded border-l-4 bg-gray-100 p-1.5 hover:bg-gray-200"
+                                 t-attf-style="border-left-color: #{job['state_color']}; --o-brekupa-block-height: #{job['block_height_px']}px;"
+                                 t-attf-data-job-toggle="job-detail-#{job['id']}">
+                                <div class="text-xs font-semibold text-gray-700" t-esc="format_float_time(job['start'])"/>
+                                <div class="truncate text-xs" t-esc="job['city'] or job['partner']"/>
+                                <t t-call="brekupa_planner.status_badge">
+                                    <t t-set="color" t-value="job['state_color']"/>
+                                    <t t-set="icon" t-value="job['state_icon']"/>
+                                    <t t-set="label" t-value="job['state_label']"/>
+                                    <t t-set="size" t-value="'sm'"/>
+                                </t>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </template>
+
+    <!-- List view: single-column, day-grouped stack - reads top-to-bottom on
+         a phone with no horizontal scroll, unlike the grid above. -->
+    <template id="planner_board_list">
+        <div class="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white">
+            <t t-foreach="days" t-as="day">
+                <t t-set="day_iso" t-value="day[0].isoformat()"/>
+                <t t-set="day_jobs" t-value="sorted([j for j in jobs if j['date'] == day_iso], key=lambda j: j['start'] or 0)"/>
+                <div t-if="day_jobs" class="p-3">
+                    <h4 class="mb-2 text-xs font-semibold uppercase text-gray-500">
+                        <t t-esc="day[1]"/> <t t-esc="day[0].strftime('%d/%m')"/>
+                    </h4>
+                    <div t-foreach="day_jobs" t-as="job"
+                         class="o-brekupa-job-block mb-2 flex cursor-pointer items-center gap-3 rounded border-l-4 bg-gray-50 p-2 hover:bg-gray-100"
+                         t-attf-style="border-left-color: #{job['state_color']};"
+                         t-attf-data-job-toggle="job-detail-#{job['id']}">
+                        <div class="w-12 shrink-0 text-xs font-semibold text-gray-700" t-esc="format_float_time(job['start'])"/>
+                        <div class="min-w-0 flex-1">
+                            <div class="truncate text-sm font-medium" t-esc="job['partner'] or job['city']"/>
+                            <div class="truncate text-xs text-gray-500" t-esc="job['city']"/>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1">
+                            <t t-if="job['engineer_ids']">
+                                <t t-foreach="job['engineer_ids']" t-as="eid">
+                                    <t t-set="eng_info" t-value="engineer_by_id.get(eid)"/>
+                                    <span class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-1.5 py-0.5 text-[11px] whitespace-nowrap">
+                                        <span class="inline-block h-2 w-2 rounded-full" t-attf-style="background-color: #{eng_info and eng_info['color'] or '#9CA3AF'};"/>
+                                        <t t-esc="eng_info and eng_info['name'] or '?'"/>
+                                    </span>
+                                </t>
+                            </t>
+                            <span t-else="" class="rounded-full bg-gray-200 px-1.5 py-0.5 text-[11px] text-gray-600 whitespace-nowrap">Niet toegewezen</span>
+                        </div>
+                        <t t-call="brekupa_planner.status_badge">
+                            <t t-set="color" t-value="job['state_color']"/>
+                            <t t-set="icon" t-value="job['state_icon']"/>
+                            <t t-set="label" t-value="job['state_label']"/>
+                            <t t-set="size" t-value="'sm'"/>
+                        </t>
+                    </div>
+                </div>
+            </t>
+            <div t-if="not jobs" class="p-4 text-center text-gray-500">Geen klussen gevonden.</div>
+        </div>
     </template>
 
     <!-- ================= Engineer app ================= -->

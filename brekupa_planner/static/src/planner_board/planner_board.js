@@ -48,6 +48,25 @@
         });
     });
 
+    document.querySelectorAll("[data-assign-save]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            var jobId = btn.getAttribute("data-assign-save");
+            var overlay = document.getElementById("job-detail-" + jobId);
+            if (!overlay) {
+                return;
+            }
+            var engineerIds = Array.from(overlay.querySelectorAll("[data-assign-engineer]:checked"))
+                .map(function (cb) { return parseInt(cb.value, 10); });
+            jsonRpc("/brekupa/planner/assign", {
+                job_id: jobId,
+                engineer_ids: engineerIds,
+                planned_date: overlay.querySelector("[data-assign-date]").value,
+                planned_start: overlay.querySelector("[data-assign-start]").value,
+                planned_duration: overlay.querySelector("[data-assign-duration]").value,
+            }).then(function () { window.location.reload(); });
+        });
+    });
+
     var publishBtn = document.getElementById("brekupa-publish-btn");
     if (publishBtn) {
         publishBtn.addEventListener("click", function () {
