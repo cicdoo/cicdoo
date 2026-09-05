@@ -1,4 +1,6 @@
-from odoo import _, http
+import datetime
+
+from odoo import _, fields, http
 from odoo.exceptions import AccessError
 from odoo.http import request
 
@@ -7,6 +9,9 @@ PLANNER = 'brekupa_planner.group_brekupa_planner'
 DISPATCHER = 'brekupa_planner.group_brekupa_dispatcher_viewer'
 ENGINEER = 'brekupa_planner.group_brekupa_engineer'
 WAREHOUSE = 'brekupa_planner.group_brekupa_warehouse'
+
+WEEKDAY_LABELS = ["Ma", "Di", "Wo", "Do", "Vr", "Za", "Zo"]
+UNASSIGNED = 0
 
 
 def _has_group(*group_xmlids):
@@ -19,6 +24,54 @@ def _require_group(*group_xmlids):
         raise AccessError(_("You don't have access to this screen."))
 
 
+def _parse_monday(week):
+    """Return the Monday (date) for the ISO week that `week` (any date in
+    it, or falsy for the current week) falls in."""
+    if week:
+        try:
+            day = fields.Date.from_string(week)
+        except ValueError:
+            day = fields.Date.context_today(request)
+    else:
+        day = fields.Date.context_today(request)
+    return day - datetime.timedelta(days=day.weekday())
+
+
+def _week_days(monday):
+    """Monday..Friday date objects for the week starting on `monday`."""
+    return [monday + datetime.timedelta(days=i) for i in range(5)]
+
+
+def _format_float_time(value):
+    hours = int(value or 0)
+    minutes = round(((value or 0) - hours) * 60)
+    return "%02d:%02d" % (hours, minutes)
+
+
+def _group_planner_rows(jobs, engineers, days):
+    """Server-side equivalent of the deleted OWL PlannerBoard's jobsFor()
+    grouping: one row per engineer (+ Unassigned), one cell per day, each
+    cell holding the jobs for that engineer/day."""
+    day_isos = [d.isoformat() for d in days]
+    rows = []
+    for engineer in engineers:
+        rows.append({'id': engineer['id'], 'name': engineer['name'], 'color': engineer['color']})
+    rows.append({'id': UNASSIGNED, 'name': _("Unassigned"), 'color': '#9CA3AF'})
+
+    for job in jobs:
+        job['block_height_px'] = max(job['duration'] or 0, 0.5) * 44
+
+    for row in rows:
+        row['cells'] = []
+        for iso in day_isos:
+            if row['id'] == UNASSIGNED:
+                cell_jobs = [j for j in jobs if j['date'] == iso and not j['engineer_ids']]
+            else:
+                cell_jobs = [j for j in jobs if j['date'] == iso and row['id'] in j['engineer_ids']]
+            row['cells'].append(cell_jobs)
+    return rows
+
+
 class BrekupaPlannerController(http.Controller):
 
     # ---------------------------------------------------------------
@@ -26,24 +79,89 @@ class BrekupaPlannerController(http.Controller):
     # ---------------------------------------------------------------
 
     @http.route('/brekupa/planner', type='http', auth='user', website=False)
-    def planner_page(self, **kwargs):
+    def planner_page(self, week=None, job_type=None, **kwargs):
         if not _has_group(ADMIN, PLANNER, DISPATCHER):
             raise request.not_found()
+
+        job_type = job_type if job_type in ('service', 'project') else 'all'
+        monday = _parse_monday(week)
+        days = _week_days(monday)
+
+        domain = [
+            ('company_id', '=', request.env.company.id),
+            ('planned_date', '>=', days[0]),
+            ('planned_date', '<=', days[-1]),
+        ]
+        if job_type != 'all':
+            domain.append(('job_type', '=', job_type))
+        jobs = request.env['brekupa.job'].search(domain)
+        engineer_users = jobs.engineer_ids
+        profiles = request.env['brekupa.engineer.profile'].sudo().search(
+            [('user_id', 'in', engineer_users.ids)])
+        color_by_user = {p.user_id.id: p.board_color for p in profiles}
+        engineers = [
+            {'id': u.id, 'name': u.name, 'color': color_by_user.get(u.id, '#3B82F6')}
+            for u in engineer_users
+        ]
+        job_dicts = [self._job_to_planner_dict(job) for job in jobs]
+        rows = _group_planner_rows(job_dicts, engineers, days)
+
+        snapshot = request.env['brekupa.board.snapshot'].sudo()._get_or_create_for_company(request.env.company)
+
         return request.render('brekupa_planner.planner_page', {
-            'props': {'canPublish': _has_group(ADMIN, PLANNER)},
+            'rows': rows,
+            'jobs': job_dicts,
+            'days': list(zip(days, [WEEKDAY_LABELS[d.weekday()] for d in days])),
+            'job_type': job_type,
+            'week_iso': monday.isoformat(),
+            'prev_week': (monday - datetime.timedelta(days=7)).isoformat(),
+            'next_week': (monday + datetime.timedelta(days=7)).isoformat(),
+            'date_from': days[0].isoformat(),
+            'date_to': days[-1].isoformat(),
+            'can_publish': _has_group(ADMIN, PLANNER),
+            'published_at': snapshot.published_at,
+            'format_float_time': _format_float_time,
         })
 
     @http.route('/brekupa/engineer', type='http', auth='user', website=False)
     def engineer_page(self, **kwargs):
         if not _has_group(ADMIN, PLANNER, ENGINEER):
             raise request.not_found()
-        return request.render('brekupa_planner.engineer_page', {'props': {}})
+
+        jobs = request.env['brekupa.job'].search([
+            ('engineer_ids', 'in', [request.env.uid]),
+            ('company_id', '=', request.env.company.id),
+        ])
+        today = fields.Date.context_today(request)
+        today_jobs = jobs.filtered(lambda j: j.planned_date == today)
+        upcoming_jobs = jobs.filtered(lambda j: j.planned_date and j.planned_date > today)
+        today_jobs = today_jobs.sorted(key=lambda j: (j.planned_date, j.planned_start))
+        upcoming_jobs = upcoming_jobs.sorted(key=lambda j: (j.planned_date, j.planned_start))
+
+        return request.render('brekupa_planner.engineer_page', {
+            'today_jobs': [self._job_to_engineer_dict(job) for job in today_jobs],
+            'upcoming_jobs': [self._job_to_engineer_dict(job) for job in upcoming_jobs],
+            'format_float_time': _format_float_time,
+        })
 
     @http.route('/brekupa/warehouse', type='http', auth='user', website=False)
     def warehouse_page(self, **kwargs):
         if not _has_group(ADMIN, WAREHOUSE):
             raise request.not_found()
-        return request.render('brekupa_planner.warehouse_page', {'props': {}})
+
+        snapshot = request.env['brekupa.board.snapshot'].sudo()._get_or_create_for_company(request.env.company)
+        rows = (snapshot.data or {}).get('warehouse', [])
+        line_ids = [line['id'] for row in rows for line in row['lines']]
+        lines = request.env['brekupa.job.equipment.line'].sudo().browse(line_ids).exists()
+        picked_by_id = {line.id: line.picked for line in lines}
+        for row in rows:
+            for line in row['lines']:
+                line['picked'] = picked_by_id.get(line['id'], False)
+
+        return request.render('brekupa_planner.warehouse_page', {
+            'rows': rows,
+            'published_at': snapshot.published_at,
+        })
 
     # ---------------------------------------------------------------
     # planner board data

@@ -6,6 +6,12 @@ Concept app for Brekupa: a mobile-first external web application (planner
 board, engineer app, warehouse board, TV board) built as an Odoo module
 instead of Power Apps.
 
+Server-rendered (QWeb) + Tailwind CSS, no OWL: each screen is a standalone
+HTML document assembled entirely on the server and styled with the Tailwind
+Play CDN, so every asset is servable by any web server, not just Odoo's own
+asset pipeline. The handful of write actions (publish, confirm equipment,
+job status, pick) are plain vanilla-JS fetch() calls, no framework.
+
 Screens:
   /brekupa/planner        - shared service/project planning board (Rick, Ruth, admin, dispatchers)
   /brekupa/engineer       - "my jobs today" mobile app for field engineers
@@ -31,15 +37,6 @@ being reshuffled.
         'views/menu_views.xml',
         'views/templates.xml',
     ],
-    'assets': {
-        'web.assets_frontend': [
-            'brekupa_planner/static/src/common/**/*',
-            'brekupa_planner/static/src/planner_board/**/*',
-            'brekupa_planner/static/src/engineer_app/**/*',
-            'brekupa_planner/static/src/warehouse_board/**/*',
-            'brekupa_planner/static/src/tv_board/**/*',
-        ],
-    },
     'installable': True,
     'application': True,
 }

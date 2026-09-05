@@ -1,119 +1,77 @@
-/** @odoo-module **/
+(function () {
+    "use strict";
 
-import { Component, mount, onWillStart, useState } from "@odoo/owl";
-import { getTemplate } from "@web/core/templates";
-import { registry } from "@web/core/registry";
-import { _t } from "@web/core/l10n/translation";
-import { BrekupaStatusBadge } from "../common/status_badge";
-import { rpc, formatFloatTime, toIsoDate } from "../common/api";
-
-export class EngineerApp extends Component {
-    static template = "brekupa_planner.EngineerApp";
-    static components = { BrekupaStatusBadge };
-    static props = {};
-
-    setup() {
-        this.formatFloatTime = formatFloatTime;
-        this.state = useState({
-            jobs: [],
-            loading: true,
-            error: null,
-            openJobId: null,
-            reasonDraft: "",
-            notesDraft: "",
-            saving: false,
+    function jsonRpc(url, params) {
+        return fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", method: "call", params: params || {} }),
         });
-        onWillStart(() => this.load());
     }
 
-    async load() {
-        this.state.loading = true;
-        try {
-            const data = await rpc("/brekupa/engineer/data");
-            this.state.jobs = data.jobs.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
-            this.state.error = null;
-        } catch (e) {
-            this.state.error = _t("Unable to load your jobs.");
-        } finally {
-            this.state.loading = false;
+    function closeAllOverlays() {
+        document.querySelectorAll(".o-brekupa-job-overlay").forEach(function (overlay) {
+            overlay.classList.add("hidden");
+        });
+    }
+
+    document.querySelectorAll("[data-job-toggle]").forEach(function (trigger) {
+        trigger.addEventListener("click", function () {
+            var id = trigger.getAttribute("data-job-toggle");
+            var overlay = document.getElementById(id);
+            if (!overlay) {
+                return;
+            }
+            var wasHidden = overlay.classList.contains("hidden");
+            closeAllOverlays();
+            if (wasHidden) {
+                overlay.classList.remove("hidden");
+            }
+        });
+    });
+
+    function showError(jobId, message) {
+        var box = document.getElementById("job-error-" + jobId);
+        if (box) {
+            box.textContent = message;
+            box.classList.remove("hidden");
         }
     }
 
-    get todayIso() {
-        return toIsoDate(new Date());
-    }
+    document.querySelectorAll("[data-set-state]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            var jobId = btn.getAttribute("data-job-id");
+            var newState = btn.getAttribute("data-set-state");
+            var reasonField = document.querySelector('[data-reason-field="' + jobId + '"]');
+            var notesField = document.querySelector('[data-notes-field="' + jobId + '"]');
+            var reason = reasonField ? reasonField.value.trim() : "";
 
-    get todaysJobs() {
-        return this.state.jobs.filter((j) => j.date === this.todayIso);
-    }
+            if ((newState === "done_orange" || newState === "done_red") && !reason) {
+                showError(jobId, "Voeg een reden toe voordat je deze klus markeert.");
+                return;
+            }
 
-    get upcomingJobs() {
-        return this.state.jobs.filter((j) => j.date > this.todayIso);
-    }
-
-    get openJob() {
-        return this.state.jobs.find((j) => j.id === this.state.openJobId) || null;
-    }
-
-    openJobDetail(job) {
-        this.state.openJobId = job.id;
-        this.state.reasonDraft = job.state_reason || "";
-        this.state.notesDraft = job.notes || "";
-    }
-
-    closeDetail() {
-        this.state.openJobId = null;
-    }
-
-    async setState(newState) {
-        const job = this.openJob;
-        if (!job) {
-            return;
-        }
-        if ((newState === "done_orange" || newState === "done_red") && !this.state.reasonDraft.trim()) {
-            this.state.error = _t("Please add a reason before flagging this job.");
-            return;
-        }
-        this.state.saving = true;
-        try {
-            await rpc("/brekupa/engineer/update_job", {
-                job_id: job.id,
-                vals: { state: newState, state_reason: this.state.reasonDraft, notes: this.state.notesDraft },
+            btn.disabled = true;
+            jsonRpc("/brekupa/engineer/update_job", {
+                job_id: jobId,
+                vals: { state: newState, state_reason: reason, notes: notesField ? notesField.value : "" },
+            }).then(function () {
+                window.location.reload();
             });
-            job.state = newState;
-            job.state_reason = this.state.reasonDraft;
-            job.notes = this.state.notesDraft;
-            this.state.error = null;
-        } finally {
-            this.state.saving = false;
-        }
-    }
+        });
+    });
 
-    async saveNotes() {
-        const job = this.openJob;
-        if (!job) {
-            return;
-        }
-        this.state.saving = true;
-        try {
-            await rpc("/brekupa/engineer/update_job", {
-                job_id: job.id,
-                vals: { notes: this.state.notesDraft },
+    document.querySelectorAll("[data-notes-save]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+            var jobId = btn.getAttribute("data-notes-save");
+            var notesField = document.querySelector('[data-notes-field="' + jobId + '"]');
+            btn.disabled = true;
+            jsonRpc("/brekupa/engineer/update_job", {
+                job_id: jobId,
+                vals: { notes: notesField ? notesField.value : "" },
+            }).then(function () {
+                window.location.reload();
             });
-            job.notes = this.state.notesDraft;
-        } finally {
-            this.state.saving = false;
-        }
-    }
-}
-
-registry.category("services").add("brekupa_planner.engineer_app", {
-    start(env) {
-        const target = document.getElementById("brekupa_engineer_root");
-        if (!target) {
-            return;
-        }
-        const props = JSON.parse(target.dataset.props || "{}");
-        mount(EngineerApp, target, { env, props, getTemplate, dev: env.debug });
-    },
-});
+        });
+    });
+})();
