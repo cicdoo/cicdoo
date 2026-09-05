@@ -31,9 +31,9 @@ def _parse_monday(week):
         try:
             day = fields.Date.from_string(week)
         except ValueError:
-            day = fields.Date.context_today(request)
+            day = fields.Date.context_today(request.env.user)
     else:
-        day = fields.Date.context_today(request)
+        day = fields.Date.context_today(request.env.user)
     return day - datetime.timedelta(days=day.weekday())
 
 
@@ -132,7 +132,7 @@ class BrekupaPlannerController(http.Controller):
             ('engineer_ids', 'in', [request.env.uid]),
             ('company_id', '=', request.env.company.id),
         ])
-        today = fields.Date.context_today(request)
+        today = fields.Date.context_today(request.env.user)
         today_jobs = jobs.filtered(lambda j: j.planned_date == today)
         upcoming_jobs = jobs.filtered(lambda j: j.planned_date and j.planned_date > today)
         today_jobs = today_jobs.sorted(key=lambda j: (j.planned_date, j.planned_start))
