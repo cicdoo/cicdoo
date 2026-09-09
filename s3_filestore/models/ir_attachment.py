@@ -39,8 +39,14 @@ class IrAttachment(models.Model):
             )
         region = icp.get_param('s3_filestore.region')
         endpoint_url = icp.get_param('s3_filestore.endpoint_url')
+        access_key = icp.get_param('s3_filestore.access_key_id')
+        secret_key = icp.get_param('s3_filestore.secret_access_key')
 
-        session = boto3.session.Session(region_name=region or None)
+        session = boto3.session.Session(
+            aws_access_key_id=access_key or None,
+            aws_secret_access_key=secret_key or None,
+            region_name=region or None,
+        )
         resource = session.resource('s3', endpoint_url=endpoint_url or None)
         return resource.Bucket(bucket_name)
 

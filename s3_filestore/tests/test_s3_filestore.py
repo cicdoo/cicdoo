@@ -63,3 +63,16 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('s3_filestore.bucket_name', '')
         with self.assertRaises(UserError):
             self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+
+    def test_get_s3_bucket_uses_configured_credentials(self):
+        self.icp.set_param('s3_filestore.access_key_id', 'AKIATESTKEY')
+        self.icp.set_param('s3_filestore.secret_access_key', 'sekrit')
+        self.icp.set_param('s3_filestore.region', 'test-region')
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.boto3') as mock_boto3:
+            mock_boto3.session.Session.return_value.resource.return_value.Bucket.return_value = MagicMock()
+            self.env['ir.attachment']._get_s3_bucket()
+            mock_boto3.session.Session.assert_called_once_with(
+                aws_access_key_id='AKIATESTKEY',
+                aws_secret_access_key='sekrit',
+                region_name='test-region',
+            )
