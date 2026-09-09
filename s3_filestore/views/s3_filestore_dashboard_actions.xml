@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="action_s3_filestore_dashboard_client" model="ir.actions.client">
+        <field name="name">S3 Filestore</field>
+        <field name="tag">s3_filestore_dashboard</field>
+        <field name="target">current</field>
+    </record>
+
+    <menuitem id="menu_s3_filestore_dashboard"
+              name="S3 Filestore"
+              parent="base.menu_custom"
+              action="action_s3_filestore_dashboard_client"
+              groups="base.group_system"
+              sequence="100"/>
+</odoo>

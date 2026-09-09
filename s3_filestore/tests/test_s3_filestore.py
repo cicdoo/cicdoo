@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
 
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase
 
 
@@ -122,13 +122,20 @@ class TestS3Filestore(TransactionCase):
         self.assertTrue(att_good.store_fname.startswith('s3://'))
         self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_failed_count', '0')), 1)
 
-    def test_dashboard_action_sync_now_triggers_cron_not_inline(self):
-        dashboard = self.env['s3.filestore.dashboard'].create({})
+    def test_trigger_s3_sync_triggers_cron_not_inline(self):
+        self.icp.set_param('s3_filestore.sync_state', 'idle')
         with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
                 patch.object(type(self.env['ir.attachment']), 'force_storage') as mock_force_storage, \
                 patch.object(type(self.env['ir.attachment']), '_migrate') as mock_migrate:
-            dashboard.action_sync_now()
+            self.env['ir.attachment'].trigger_s3_sync()
             mock_trigger.assert_called_once()
             mock_force_storage.assert_not_called()
             mock_migrate.assert_not_called()
         self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'running')
+
+    def test_get_s3_sync_status_requires_group_system(self):
+        with patch.object(type(self.env.user), 'has_group', return_value=False):
+            with self.assertRaises(AccessError):
+                self.env['ir.attachment'].get_s3_sync_status()
+            with self.assertRaises(AccessError):
+                self.env['ir.attachment'].trigger_s3_sync()

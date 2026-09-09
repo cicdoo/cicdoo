@@ -5,8 +5,8 @@ import time
 import psycopg2
 from werkzeug.exceptions import NotFound
 
-from odoo import api, fields, models
-from odoo.exceptions import UserError
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, UserError
 from odoo.http import Stream
 from odoo.osv import expression
 
@@ -116,6 +116,41 @@ class IrAttachment(models.Model):
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
                 return
         self._cr.commit()
+
+    @api.model
+    def get_s3_sync_status(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        icp = self.env['ir.config_parameter'].sudo()
+        total = self.search_count([('type', '=', 'binary')])
+        synced = self.search_count([('type', '=', 'binary'), ('store_fname', 'like', 's3://%')])
+        pending = self.search_count(self._get_pending_s3_domain()) if self._storage() == 's3' else 0
+        return {
+            'total_count': total,
+            'synced_count': synced,
+            'pending_count': pending,
+            'sync_progress': (synced / total * 100) if total else 0.0,
+            'storage_backend': self._storage(),
+            'sync_state': icp.get_param('s3_filestore.sync_state', 'idle'),
+            'sync_started_at': icp.get_param('s3_filestore.sync_started_at') or False,
+            'sync_finished_at': icp.get_param('s3_filestore.sync_finished_at') or False,
+            'sync_failed_count': int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0'),
+            'sync_last_error': icp.get_param('s3_filestore.sync_last_error', ''),
+        }
+
+    @api.model
+    def trigger_s3_sync(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        icp = self.env['ir.config_parameter'].sudo()
+        if icp.get_param('s3_filestore.sync_state') == 'running':
+            return {'already_running': True}
+        icp.set_param('s3_filestore.sync_state', 'running')
+        icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
+        icp.set_param('s3_filestore.sync_failed_count', '0')
+        icp.set_param('s3_filestore.sync_last_error', '')
+        self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+        return {'already_running': False}
 
     @api.model
     def _file_read(self, fname):
