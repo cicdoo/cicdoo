@@ -139,3 +139,25 @@ class TestS3Filestore(TransactionCase):
                 self.env['ir.attachment'].get_s3_sync_status()
             with self.assertRaises(AccessError):
                 self.env['ir.attachment'].trigger_s3_sync()
+
+    def test_to_http_stream_asset_bundle_is_not_redirected(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        bundle = Attachment.create({
+            'name': 'web.assets_web.min.css',
+            'raw': b"@font-face{src:url('/web/static/lib/x/y.woff')}",
+            'mimetype': 'text/css',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = bundle._to_http_stream()
+        self.assertEqual(stream.type, 'data')
+        self.assertIn(b"url('/web/static/lib/x/y.woff')", stream.data)
+
+    def test_to_http_stream_regular_attachment_is_redirected(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')

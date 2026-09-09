@@ -217,7 +217,29 @@ class IrAttachment(models.Model):
         if not self.store_fname or not self.store_fname.startswith(S3_MARKER):
             return super()._to_http_stream()
 
+        assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
+
+        if self.res_model == 'ir.ui.view' and not self.res_id:
+            # Compiled asset bundles (web.assets_*.min.css/js) contain
+            # root-relative url() references (fonts, images) that must
+            # resolve against this server's origin. Redirecting to a
+            # presigned S3 URL changes the effective base origin and
+            # breaks those references (e.g. odoo_ui_icons fonts 400 on R2).
+            # Stream the bytes through Odoo instead of redirecting.
+            bin_data = self._file_read(self.store_fname)
+            stream = Stream(
+                mimetype=self.mimetype,
+                download_name=self.name,
+                etag=self.checksum,
+                public=self.public,
+            )
+            stream.type = 'data'
+            stream.data = bin_data
+            stream.last_modified = self.write_date
+            stream.size = len(bin_data)
+            return stream
+
         bucket = self._get_s3_bucket()
         try:
             url = bucket.meta.client.generate_presigned_url(
