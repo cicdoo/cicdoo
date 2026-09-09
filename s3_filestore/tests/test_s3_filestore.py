@@ -76,3 +76,59 @@ class TestS3Filestore(TransactionCase):
                 aws_secret_access_key='sekrit',
                 region_name='test-region',
             )
+
+    def _create_local_attachment(self, name, content):
+        self.icp.set_param('ir_attachment.location', 'file')
+        attach = self.env['ir.attachment'].create({'name': name, 'raw': content})
+        self.icp.set_param('ir_attachment.location', 's3')
+        return attach
+
+    def test_cron_sync_migrates_pending_attachments(self):
+        self._patch_bucket()
+        att1 = self._create_local_attachment('a1', b'content one')
+        att2 = self._create_local_attachment('a2', b'content two')
+        self.assertFalse(att1.store_fname and att1.store_fname.startswith('s3://'))
+        self.assertFalse(att2.store_fname and att2.store_fname.startswith('s3://'))
+
+        while self.env['ir.attachment']._sync_batch_to_s3():
+            pass
+
+        att1.invalidate_recordset()
+        att2.invalidate_recordset()
+        self.assertTrue(att1.store_fname.startswith('s3://'))
+        self.assertTrue(att2.store_fname.startswith('s3://'))
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+    def test_cron_sync_continues_after_failure(self):
+        self._patch_bucket()
+        att_bad = self._create_local_attachment('bad', b'bad content')
+        att_good = self._create_local_attachment('good', b'good content')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def fake_write(records, vals):
+            if records.id == att_bad.id and 'raw' in vals:
+                raise RuntimeError("boom")
+            return original_write(records, vals)
+
+        with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
+            # Both attachments fit in a single default-sized batch; one call
+            # is enough to prove the good one still migrates despite the bad
+            # one failing (the bad one would remain pending for future runs).
+            self.env['ir.attachment']._sync_batch_to_s3()
+
+        att_good.invalidate_recordset()
+        self.assertTrue(att_good.store_fname.startswith('s3://'))
+        self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_failed_count', '0')), 1)
+
+    def test_dashboard_action_sync_now_triggers_cron_not_inline(self):
+        dashboard = self.env['s3.filestore.dashboard'].create({})
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), 'force_storage') as mock_force_storage, \
+                patch.object(type(self.env['ir.attachment']), '_migrate') as mock_migrate:
+            dashboard.action_sync_now()
+            mock_trigger.assert_called_once()
+            mock_force_storage.assert_not_called()
+            mock_migrate.assert_not_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'running')

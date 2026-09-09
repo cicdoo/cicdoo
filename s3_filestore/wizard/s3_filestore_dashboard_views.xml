@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_s3_filestore_dashboard_form" model="ir.ui.view">
+        <field name="name">s3.filestore.dashboard.form</field>
+        <field name="model">s3.filestore.dashboard</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_sync_now" string="Sync Now" type="object" class="btn-primary"/>
+                    <button name="action_refresh" string="Refresh" type="object" class="btn-secondary"/>
+                    <field name="sync_state" widget="statusbar" statusbar_visible="idle,running,done"/>
+                </header>
+                <sheet>
+                    <p>
+                        Attachments are synced to the configured S3 (or S3-compatible) bucket.
+                        Configure the storage backend and bucket via
+                        Settings &gt; Technical &gt; System Parameters
+                        (<code>ir_attachment.location</code> = <code>s3</code>,
+                        <code>s3_filestore.bucket_name</code>, <code>s3_filestore.region</code>,
+                        <code>s3_filestore.endpoint_url</code>, <code>s3_filestore.key_prefix</code>,
+                        <code>s3_filestore.access_key_id</code>, <code>s3_filestore.secret_access_key</code>).
+                        Current storage backend: <field name="storage_backend" readonly="1"/>
+                    </p>
+                    <div class="alert alert-danger" role="alert" invisible="not sync_last_error">
+                        <field name="sync_last_error" readonly="1"/>
+                    </div>
+                    <group>
+                        <group string="Attachments">
+                            <div class="o_stat_info">
+                                <span class="o_stat_value"><field name="total_count" readonly="1"/></span>
+                                <span class="o_stat_text">Total</span>
+                            </div>
+                            <div class="o_stat_info">
+                                <span class="o_stat_value"><field name="synced_count" readonly="1"/></span>
+                                <span class="o_stat_text">Synced to S3</span>
+                            </div>
+                            <div class="o_stat_info">
+                                <span class="o_stat_value"><field name="pending_count" readonly="1"/></span>
+                                <span class="o_stat_text">Pending</span>
+                            </div>
+                            <div class="o_stat_info">
+                                <span class="o_stat_value"><field name="sync_failed_count" readonly="1"/></span>
+                                <span class="o_stat_text">Failed</span>
+                            </div>
+                        </group>
+                        <group string="Progress">
+                            <field name="sync_progress" widget="progressbar" readonly="1"/>
+                            <field name="sync_started_at" readonly="1"/>
+                            <field name="sync_finished_at" readonly="1"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_s3_filestore_dashboard" model="ir.actions.act_window">
+        <field name="name">S3 Filestore</field>
+        <field name="res_model">s3.filestore.dashboard</field>
+        <field name="view_mode">form</field>
+        <field name="target">current</field>
+    </record>
+
+    <menuitem id="menu_s3_filestore_dashboard"
+              name="S3 Filestore"
+              parent="base.menu_custom"
+              action="action_s3_filestore_dashboard"
+              groups="base.group_system"
+              sequence="100"/>
+</odoo>

@@ -1,11 +1,14 @@
 import logging
+import sys
+import time
 
 import psycopg2
 from werkzeug.exceptions import NotFound
 
-from odoo import api, models
+from odoo import api, fields, models
 from odoo.exceptions import UserError
 from odoo.http import Stream
+from odoo.osv import expression
 
 _logger = logging.getLogger(__name__)
 
@@ -64,6 +67,55 @@ class IrAttachment(models.Model):
                 '&', ('store_fname', '!=', False), ('store_fname', 'not like', 's3://%'),
             ]
         return super()._get_storage_domain()
+
+    @api.model
+    def _get_pending_s3_domain(self):
+        return expression.AND([
+            self._get_storage_domain(),
+            ['&', ('type', '=', 'binary'), '|', ('res_field', '=', False), ('res_field', '!=', False)],
+        ])
+
+    @api.model
+    def _sync_batch_to_s3(self, batch_size=100):
+        """Migrate up to batch_size pending attachments to S3.
+
+        Does not commit, so tests can call it directly on the test cursor
+        (mirrors _gc_file_store_unsafe vs _gc_file_store). Returns whether
+        there is more work left to do.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        pending = self.search(self._get_pending_s3_domain(), limit=batch_size)
+        if not pending:
+            icp.set_param('s3_filestore.sync_state', 'done')
+            icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+            return False
+
+        for attach in pending:
+            try:
+                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+            except Exception:
+                _logger.exception("Failed to sync attachment %s to S3", attach.id)
+                failed_count = int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0')
+                icp.set_param('s3_filestore.sync_failed_count', str(failed_count + 1))
+                icp.set_param('s3_filestore.sync_last_error', str(attach.id) + ': ' + repr(sys.exc_info()[1]))
+        return True
+
+    @api.model
+    def _cron_sync_to_s3(self, batch_size=100, time_budget=300):
+        icp = self.env['ir.config_parameter'].sudo()
+        if self._storage() != 's3':
+            icp.set_param('s3_filestore.sync_state', 'idle')
+            return
+
+        icp.set_param('s3_filestore.sync_state', 'running')
+        start = time.time()
+
+        while self._sync_batch_to_s3(batch_size=batch_size):
+            self._cr.commit()
+            if time.time() - start > time_budget:
+                self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+                return
+        self._cr.commit()
 
     @api.model
     def _file_read(self, fname):
