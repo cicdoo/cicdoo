@@ -59,6 +59,61 @@ class IrAttachment(models.Model):
         return prefix.strip('/') + '/' if prefix else ''
 
     @api.model
+    def _get_s3_cors_origins(self):
+        icp = self.env['ir.config_parameter'].sudo()
+        configured = icp.get_param('s3_filestore.cors_allowed_origins')
+        if configured:
+            return sorted({o.strip() for o in configured.split(',') if o.strip()})
+        base_url = icp.get_param('web.base.url')
+        return [base_url] if base_url else []
+
+    @api.model
+    def _ensure_s3_cors(self):
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+        origins = set(self._get_s3_cors_origins())
+        required_expose = {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'}
+
+        try:
+            existing = client.get_bucket_cors(Bucket=bucket.name).get('CORSRules', [])
+        except ClientError:
+            existing = []
+
+        rules = []
+        patched = False
+        for rule in existing:
+            methods = {m.upper() for m in rule.get('AllowedMethods', [])}
+            if 'GET' in methods:
+                rule_origins = set(rule.get('AllowedOrigins', []))
+                if '*' not in rule_origins:
+                    rule_origins |= origins
+                rule['AllowedOrigins'] = sorted(rule_origins)
+                rule['ExposeHeaders'] = sorted(set(rule.get('ExposeHeaders', [])) | required_expose)
+                patched = True
+            rules.append(rule)
+
+        if not patched:
+            if not origins:
+                _logger.warning(
+                    "Cannot configure S3 bucket CORS: no origin known. Set the "
+                    "'s3_filestore.cors_allowed_origins' system parameter to your "
+                    "public Odoo URL(s); PDF/preview will stay broken until then."
+                )
+                return
+            rules.append({
+                'AllowedMethods': ['GET'],
+                'AllowedOrigins': sorted(origins),
+                'AllowedHeaders': ['*'],
+                'ExposeHeaders': sorted(required_expose),
+                'MaxAgeSeconds': 3600,
+            })
+
+        try:
+            client.put_bucket_cors(Bucket=bucket.name, CORSConfiguration={'CORSRules': rules})
+        except ClientError:
+            _logger.warning("Failed to configure CORS on S3 bucket %s", bucket.name, exc_info=True)
+
+    @api.model
     def _get_storage_domain(self):
         if self._storage() == 's3':
             return [
@@ -106,6 +161,8 @@ class IrAttachment(models.Model):
         if self._storage() != 's3':
             icp.set_param('s3_filestore.sync_state', 'idle')
             return
+
+        self._ensure_s3_cors()
 
         icp.set_param('s3_filestore.sync_state', 'running')
         start = time.time()

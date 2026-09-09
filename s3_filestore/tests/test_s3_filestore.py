@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+from botocore.exceptions import ClientError
+
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase
 
@@ -161,3 +163,48 @@ class TestS3Filestore(TransactionCase):
         attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
         stream = attach._to_http_stream()
         self.assertEqual(stream.type, 'url')
+
+    def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
+        bucket, _ = self._patch_bucket()
+        bucket.meta.client.get_bucket_cors.return_value = {
+            'CORSRules': [{
+                'AllowedMethods': ['GET', 'POST', 'PUT', 'DELETE'],
+                'AllowedOrigins': ['https://example.com'],
+                'AllowedHeaders': ['*'],
+                'ExposeHeaders': ['ETag'],
+            }],
+        }
+        # web.base.url is a protected system parameter that is always set (here,
+        # to this instance's internal bind address) — patch the origins lookup
+        # directly so this test isolates the "no extra origin configured" case,
+        # matching the "preserved, not clobbered" assertion below.
+        with patch.object(type(self.env['ir.attachment']), '_get_s3_cors_origins', return_value=[]):
+            self.env['ir.attachment']._ensure_s3_cors()
+
+        args, kwargs = bucket.meta.client.put_bucket_cors.call_args
+        rule = kwargs['CORSConfiguration']['CORSRules'][0]
+        self.assertEqual(rule['AllowedOrigins'], ['https://example.com'])  # preserved, not clobbered
+        self.assertEqual(
+            set(rule['ExposeHeaders']),
+            {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'},
+        )
+
+    def test_ensure_s3_cors_creates_rule_when_none_exists(self):
+        bucket, _ = self._patch_bucket()
+        bucket.meta.client.get_bucket_cors.side_effect = ClientError(
+            {'Error': {'Code': 'NoSuchCORSConfiguration'}}, 'GetBucketCors')
+        self.icp.set_param('s3_filestore.cors_allowed_origins', 'https://my-odoo.example.com')
+
+        self.env['ir.attachment']._ensure_s3_cors()
+
+        kwargs = bucket.meta.client.put_bucket_cors.call_args.kwargs
+        rule = kwargs['CORSConfiguration']['CORSRules'][0]
+        self.assertEqual(rule['AllowedOrigins'], ['https://my-odoo.example.com'])
+        self.assertIn('Content-Range', rule['ExposeHeaders'])
+
+    def test_cron_sync_calls_ensure_s3_cors(self):
+        self._patch_bucket()
+        with patch.object(type(self.env['ir.attachment']), '_ensure_s3_cors') as mock_ensure, \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+        mock_ensure.assert_called_once()
