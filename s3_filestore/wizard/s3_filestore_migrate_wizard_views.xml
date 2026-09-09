@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_s3_filestore_migrate_wizard_form" model="ir.ui.view">
+        <field name="name">s3.filestore.migrate.wizard.form</field>
+        <field name="model">s3.filestore.migrate.wizard</field>
+        <field name="arch" type="xml">
+            <form>
+                <p>
+                    This syncs attachments that are not yet stored on S3 into the
+                    configured bucket, freeing their local/database copy.
+                    Configure the storage backend and bucket via
+                    Settings &gt; Technical &gt; System Parameters
+                    (<code>ir_attachment.location</code> = <code>s3</code>,
+                    <code>s3_filestore.bucket_name</code>, <code>s3_filestore.region</code>,
+                    <code>s3_filestore.endpoint_url</code>, <code>s3_filestore.key_prefix</code>).
+                </p>
+                <group>
+                    <field name="pending_count" string="Attachments pending sync"/>
+                </group>
+                <footer>
+                    <button name="action_migrate" string="Sync Now" type="object" class="btn-primary"/>
+                    <button string="Cancel" class="btn-secondary" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_s3_filestore_migrate_wizard" model="ir.actions.act_window">
+        <field name="name">Sync to S3</field>
+        <field name="res_model">s3.filestore.migrate.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_s3_filestore_migrate_wizard"
+              name="S3 Filestore"
+              parent="base.menu_custom"
+              action="action_s3_filestore_migrate_wizard"
+              groups="base.group_system"
+              sequence="100"/>
+</odoo>
