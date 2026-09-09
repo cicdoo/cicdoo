@@ -3,7 +3,7 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical Settings',
-    'version': '18.0.2.1.0',
+    'version': '18.0.2.2.0',
     'license': 'LGPL-3',
     'depends': ['base'],
     'external_dependencies': {
@@ -17,6 +17,7 @@
         'web.assets_backend': [
             's3_filestore/static/src/s3_filestore_dashboard/*.js',
             's3_filestore/static/src/s3_filestore_dashboard/*.xml',
+            's3_filestore/static/src/s3_filestore_dashboard/*.scss',
         ],
     },
     'installable': True,
