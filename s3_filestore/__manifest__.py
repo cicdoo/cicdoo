@@ -3,7 +3,7 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical',
-    'version': '19.0.1.2.0',
+    'version': '19.0.1.2.1',
     'license': 'LGPL-3',
     'depends': ['base'],
     'external_dependencies': {
@@ -11,8 +11,8 @@
     },
     'data': [
         'data/ir_cron_data.xml',
-        'views/res_config_settings_views.xml',
         'views/s3_filestore_dashboard_actions.xml',
+        'views/res_config_settings_views.xml',
     ],
     'assets': {
         'web.assets_backend': [
