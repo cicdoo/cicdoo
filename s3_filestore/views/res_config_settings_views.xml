@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.s3.filestore</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <app data-string="S3 Filestore" string="S3 Filestore" name="s3_filestore" groups="base.group_system">
+                    <block title="S3 Filestore" name="s3_filestore_setting_container">
+                        <setting id="s3_filestore_storage_setting" string="Attachments Storage"
+                                 help="Where Odoo stores attachment file content.">
+                            <field name="ir_attachment_location"/>
+                        </setting>
+                        <setting id="s3_filestore_bucket_setting" string="S3 Bucket"
+                                 invisible="ir_attachment_location != 's3'">
+                            <div class="content-group">
+                                <div class="row mt16">
+                                    <label for="s3_filestore_bucket_name" class="col-lg-3"/>
+                                    <field name="s3_filestore_bucket_name" class="col-lg-6" placeholder="my-bucket"/>
+                                </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_region" class="col-lg-3"/>
+                                    <field name="s3_filestore_region" class="col-lg-6" placeholder="eu-west-1"/>
+                                </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_endpoint_url" class="col-lg-3"/>
+                                    <field name="s3_filestore_endpoint_url" class="col-lg-6"
+                                           placeholder="https://s3.amazonaws.com"/>
+                                </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_key_prefix" class="col-lg-3"/>
+                                    <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
+                                </div>
+                            </div>
+                        </setting>
+                        <setting id="s3_filestore_credentials_setting" string="S3 Credentials"
+                                 invisible="ir_attachment_location != 's3'">
+                            <div class="content-group">
+                                <div class="row mt16">
+                                    <label for="s3_filestore_access_key_id" class="col-lg-3"/>
+                                    <field name="s3_filestore_access_key_id" class="col-lg-6" password="1"/>
+                                </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_secret_access_key" class="col-lg-3"/>
+                                    <field name="s3_filestore_secret_access_key" class="col-lg-6" password="1"/>
+                                </div>
+                            </div>
+                        </setting>
+                        <setting id="s3_filestore_dashboard_setting">
+                            <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"
+                                    string="Open S3 Sync Dashboard" icon="oi-arrow-right" class="btn-link"/>
+                        </setting>
+                    </block>
+                </app>
+            </xpath>
+        </field>
+    </record>
+</odoo>

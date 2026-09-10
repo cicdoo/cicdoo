@@ -13,12 +13,8 @@
             <div class="container-fluid px-3 px-md-4 py-3 py-md-4" t-if="state.data">
                 <p class="text-muted small mb-3">
                     Attachments are synced to the configured S3 (or S3-compatible) bucket.
-                    Configure the storage backend and bucket via
-                    Settings &gt; Technical &gt; System Parameters
-                    (<code>ir_attachment.location</code> = <code>s3</code>,
-                    <code>s3_filestore.bucket_name</code>, <code>s3_filestore.region</code>,
-                    <code>s3_filestore.endpoint_url</code>, <code>s3_filestore.key_prefix</code>,
-                    <code>s3_filestore.access_key_id</code>, <code>s3_filestore.secret_access_key</code>).
+                    Configure the storage backend, bucket and credentials via
+                    Settings &gt; General Settings &gt; S3 Filestore.
                     Current storage backend: <strong t-esc="state.data.storage_backend"/>
                     <br/>
                     "Sync Back to Local" only migrates files once
