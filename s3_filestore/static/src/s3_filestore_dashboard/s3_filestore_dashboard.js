@@ -1,0 +1,32 @@
+import { Component, useState, onWillStart } from "@odoo/owl";
+import { registry } from "@web/core/registry";
+import { useService } from "@web/core/utils/hooks";
+
+class S3FilestoreDashboard extends Component {
+    static template = "s3_filestore.Dashboard";
+    static props = ["*"];
+
+    setup() {
+        this.orm = useService("orm");
+        this.notification = useService("notification");
+        this.state = useState({ data: null });
+        onWillStart(() => this.load());
+    }
+
+    async load() {
+        this.state.data = await this.orm.call("ir.attachment", "get_s3_sync_status", []);
+    }
+
+    async onSyncNow() {
+        const result = await this.orm.call("ir.attachment", "trigger_s3_sync", []);
+        this.notification.add(
+            result.already_running
+                ? "A sync is already running."
+                : "Sync started in background — refresh to track progress.",
+            { type: result.already_running ? "warning" : "success" }
+        );
+        await this.load();
+    }
+}
+
+registry.category("actions").add("s3_filestore_dashboard", S3FilestoreDashboard);

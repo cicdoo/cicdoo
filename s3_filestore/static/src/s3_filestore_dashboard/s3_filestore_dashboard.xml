@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="s3_filestore.Dashboard">
+        <div class="o_s3_filestore_dashboard">
+            <div class="o_control_panel d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 px-md-4 py-3">
+                <h2 class="m-0">S3 Filestore</h2>
+                <div class="d-grid gap-2 d-sm-flex">
+                    <button class="btn btn-primary" t-on-click="onSyncNow">Sync Now</button>
+                    <button class="btn btn-secondary" t-on-click="load">Refresh</button>
+                </div>
+            </div>
+            <div class="container-fluid px-3 px-md-4 py-3 py-md-4" t-if="state.data">
+                <p class="text-muted small mb-3">
+                    Attachments are synced to the configured S3 (or S3-compatible) bucket.
+                    Configure the storage backend and bucket via
+                    Settings &gt; Technical &gt; System Parameters
+                    (<code>ir_attachment.location</code> = <code>s3</code>,
+                    <code>s3_filestore.bucket_name</code>, <code>s3_filestore.region</code>,
+                    <code>s3_filestore.endpoint_url</code>, <code>s3_filestore.key_prefix</code>,
+                    <code>s3_filestore.access_key_id</code>, <code>s3_filestore.secret_access_key</code>).
+                    Current storage backend: <strong t-esc="state.data.storage_backend"/>
+                </p>
+                <div class="alert alert-danger" role="alert" t-if="state.data.sync_last_error">
+                    <t t-esc="state.data.sync_last_error"/>
+                </div>
+                <div class="row g-3">
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm">
+                            <div class="card-body o_s3_stat text-center">
+                                <i class="fa fa-database fa-lg text-muted mb-2"/>
+                                <div class="o_s3_stat_value" t-esc="state.data.total_count"/>
+                                <div class="o_s3_stat_text text-muted">Total</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm">
+                            <div class="card-body o_s3_stat text-center">
+                                <i class="fa fa-check-circle fa-lg text-success mb-2"/>
+                                <div class="o_s3_stat_value" t-esc="state.data.synced_count"/>
+                                <div class="o_s3_stat_text text-muted">Synced to S3</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm">
+                            <div class="card-body o_s3_stat text-center">
+                                <i class="fa fa-clock-o fa-lg text-warning mb-2"/>
+                                <div class="o_s3_stat_value" t-esc="state.data.pending_count"/>
+                                <div class="o_s3_stat_text text-muted">Pending</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm">
+                            <div class="card-body o_s3_stat text-center">
+                                <i class="fa fa-exclamation-triangle fa-lg text-danger mb-2"/>
+                                <div class="o_s3_stat_value" t-esc="state.data.sync_failed_count"/>
+                                <div class="o_s3_stat_text text-muted">Failed</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-4">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="mb-0">Sync progress</label>
+                        <span class="badge text-bg-secondary" t-esc="state.data.sync_state"/>
+                    </div>
+                    <div class="progress"
+                         role="progressbar"
+                         t-att-aria-valuenow="Math.round(state.data.sync_progress)"
+                         aria-valuemin="0"
+                         aria-valuemax="100">
+                        <div class="progress-bar"
+                             t-attf-style="width: #{state.data.sync_progress}%"
+                             t-esc="Math.round(state.data.sync_progress) + '%'"/>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-3 text-muted small mt-3">
+                    <span t-if="state.data.sync_started_at">
+                        Started: <t t-esc="state.data.sync_started_at"/>
+                    </span>
+                    <span t-if="state.data.sync_finished_at">
+                        Finished: <t t-esc="state.data.sync_finished_at"/>
+                    </span>
+                </div>
+            </div>
+        </div>
+    </t>
+</templates>

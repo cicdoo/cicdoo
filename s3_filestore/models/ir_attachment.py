@@ -1,0 +1,337 @@
+import logging
+import sys
+import time
+
+import psycopg2
+from werkzeug.exceptions import NotFound
+
+from odoo import _, api, fields, models
+from odoo.exceptions import AccessError, UserError
+from odoo.fields import Domain
+from odoo.http import Stream
+
+_logger = logging.getLogger(__name__)
+
+try:
+    import boto3
+    from botocore.exceptions import ClientError
+except ImportError:
+    boto3 = None
+    ClientError = Exception
+    _logger.warning("boto3 is not installed, S3 filestore storage will not be available")
+
+S3_MARKER = 's3://'
+
+
+class IrAttachment(models.Model):
+    _inherit = 'ir.attachment'
+
+    @api.model
+    def _get_s3_bucket(self):
+        if boto3 is None:
+            raise UserError(
+                "The 'boto3' python library is required to use S3 storage. "
+                "Please install it in the Odoo environment."
+            )
+        icp = self.env['ir.config_parameter'].sudo()
+        bucket_name = icp.get_param('s3_filestore.bucket_name')
+        if not bucket_name:
+            raise UserError(
+                "S3 storage is enabled but no bucket is configured. "
+                "Please set the 's3_filestore.bucket_name' system parameter."
+            )
+        region = icp.get_param('s3_filestore.region')
+        endpoint_url = icp.get_param('s3_filestore.endpoint_url')
+        access_key = icp.get_param('s3_filestore.access_key_id')
+        secret_key = icp.get_param('s3_filestore.secret_access_key')
+
+        session = boto3.session.Session(
+            aws_access_key_id=access_key or None,
+            aws_secret_access_key=secret_key or None,
+            region_name=region or None,
+        )
+        resource = session.resource('s3', endpoint_url=endpoint_url or None)
+        return resource.Bucket(bucket_name)
+
+    @api.model
+    def _get_s3_key_prefix(self):
+        prefix = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.key_prefix')
+        return prefix.strip('/') + '/' if prefix else ''
+
+    @api.model
+    def _get_s3_cors_origins(self):
+        icp = self.env['ir.config_parameter'].sudo()
+        configured = icp.get_param('s3_filestore.cors_allowed_origins')
+        if configured:
+            return sorted({o.strip() for o in configured.split(',') if o.strip()})
+        base_url = icp.get_param('web.base.url')
+        return [base_url] if base_url else []
+
+    @api.model
+    def _ensure_s3_cors(self):
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+        origins = set(self._get_s3_cors_origins())
+        required_expose = {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'}
+
+        try:
+            existing = client.get_bucket_cors(Bucket=bucket.name).get('CORSRules', [])
+        except ClientError:
+            existing = []
+
+        rules = []
+        patched = False
+        for rule in existing:
+            methods = {m.upper() for m in rule.get('AllowedMethods', [])}
+            if 'GET' in methods:
+                rule_origins = set(rule.get('AllowedOrigins', []))
+                if '*' not in rule_origins:
+                    rule_origins |= origins
+                rule['AllowedOrigins'] = sorted(rule_origins)
+                rule['ExposeHeaders'] = sorted(set(rule.get('ExposeHeaders', [])) | required_expose)
+                patched = True
+            rules.append(rule)
+
+        if not patched:
+            if not origins:
+                _logger.warning(
+                    "Cannot configure S3 bucket CORS: no origin known. Set the "
+                    "'s3_filestore.cors_allowed_origins' system parameter to your "
+                    "public Odoo URL(s); PDF/preview will stay broken until then."
+                )
+                return
+            rules.append({
+                'AllowedMethods': ['GET'],
+                'AllowedOrigins': sorted(origins),
+                'AllowedHeaders': ['*'],
+                'ExposeHeaders': sorted(required_expose),
+                'MaxAgeSeconds': 3600,
+            })
+
+        try:
+            client.put_bucket_cors(Bucket=bucket.name, CORSConfiguration={'CORSRules': rules})
+        except ClientError:
+            _logger.warning("Failed to configure CORS on S3 bucket %s", bucket.name, exc_info=True)
+
+    @api.model
+    def _get_storage_domain(self):
+        if self._storage() == 's3':
+            return [
+                '|',
+                ('db_datas', '!=', False),
+                '&', ('store_fname', '!=', False), ('store_fname', 'not like', 's3://%'),
+            ]
+        return super()._get_storage_domain()
+
+    @api.model
+    def _get_pending_s3_domain(self):
+        return Domain.AND([
+            self._get_storage_domain(),
+            ['&', ('type', '=', 'binary'), '|', ('res_field', '=', False), ('res_field', '!=', False)],
+        ])
+
+    @api.model
+    def _sync_batch_to_s3(self, batch_size=100):
+        """Migrate up to batch_size pending attachments to S3.
+
+        Does not commit, so tests can call it directly on the test cursor
+        (mirrors _gc_file_store_unsafe vs _gc_file_store). Returns whether
+        there is more work left to do.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        pending = self.search(self._get_pending_s3_domain(), limit=batch_size)
+        if not pending:
+            icp.set_param('s3_filestore.sync_state', 'done')
+            icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+            return False
+
+        for attach in pending:
+            try:
+                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+            except Exception:
+                _logger.exception("Failed to sync attachment %s to S3", attach.id)
+                failed_count = int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0')
+                icp.set_param('s3_filestore.sync_failed_count', str(failed_count + 1))
+                icp.set_param('s3_filestore.sync_last_error', str(attach.id) + ': ' + repr(sys.exc_info()[1]))
+        return True
+
+    @api.model
+    def _cron_sync_to_s3(self, batch_size=100, time_budget=300):
+        icp = self.env['ir.config_parameter'].sudo()
+        if self._storage() != 's3':
+            icp.set_param('s3_filestore.sync_state', 'idle')
+            return
+
+        self._ensure_s3_cors()
+
+        icp.set_param('s3_filestore.sync_state', 'running')
+        start = time.time()
+
+        while self._sync_batch_to_s3(batch_size=batch_size):
+            self._cr.commit()
+            if time.time() - start > time_budget:
+                self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+                return
+        self._cr.commit()
+
+    @api.model
+    def get_s3_sync_status(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        icp = self.env['ir.config_parameter'].sudo()
+        total = self.search_count([('type', '=', 'binary')])
+        synced = self.search_count([('type', '=', 'binary'), ('store_fname', 'like', 's3://%')])
+        pending = self.search_count(self._get_pending_s3_domain()) if self._storage() == 's3' else 0
+        return {
+            'total_count': total,
+            'synced_count': synced,
+            'pending_count': pending,
+            'sync_progress': (synced / total * 100) if total else 0.0,
+            'storage_backend': self._storage(),
+            'sync_state': icp.get_param('s3_filestore.sync_state', 'idle'),
+            'sync_started_at': icp.get_param('s3_filestore.sync_started_at') or False,
+            'sync_finished_at': icp.get_param('s3_filestore.sync_finished_at') or False,
+            'sync_failed_count': int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0'),
+            'sync_last_error': icp.get_param('s3_filestore.sync_last_error', ''),
+        }
+
+    @api.model
+    def trigger_s3_sync(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        icp = self.env['ir.config_parameter'].sudo()
+        if icp.get_param('s3_filestore.sync_state') == 'running':
+            return {'already_running': True}
+        icp.set_param('s3_filestore.sync_state', 'running')
+        icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
+        icp.set_param('s3_filestore.sync_failed_count', '0')
+        icp.set_param('s3_filestore.sync_last_error', '')
+        self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+        return {'already_running': False}
+
+    @api.model
+    def _file_read(self, fname, size=None):
+        if not fname.startswith(S3_MARKER):
+            return super()._file_read(fname, size=size)
+
+        assert isinstance(self, IrAttachment)
+        key = fname[len(S3_MARKER):]
+        bucket = self._get_s3_bucket()
+        try:
+            body = bucket.Object(key).get()['Body']
+            return body.read(size) if size is not None else body.read()
+        except ClientError:
+            _logger.info("_file_read reading s3 key %s", key, exc_info=True)
+        return b''
+
+    @api.model
+    def _get_s3_key(self, checksum):
+        return self._get_s3_key_prefix() + checksum[:2] + '/' + checksum
+
+    @api.model
+    def _get_path(self, bin_data, sha):
+        # Core precomputes store_fname from _get_path() before calling
+        # _file_write() and ignores _file_write()'s return value, so the S3
+        # marker has to come from here or attachments end up with a plain
+        # local-looking store_fname that _file_read/_to_http_stream won't
+        # recognize as S3-backed.
+        if self._storage() != 's3':
+            return super()._get_path(bin_data, sha)
+
+        return S3_MARKER + self._get_s3_key(sha), None
+
+    @api.model
+    def _file_write(self, bin_value, checksum):
+        if self._storage() != 's3':
+            return super()._file_write(bin_value, checksum)
+
+        assert isinstance(self, IrAttachment)
+        key = self._get_s3_key(checksum)
+        bucket = self._get_s3_bucket()
+        bucket.Object(key).put(Body=bin_value)
+        return S3_MARKER + key
+
+    @api.model
+    def _file_delete(self, fname):
+        if not fname.startswith(S3_MARKER):
+            return super()._file_delete(fname)
+
+        assert isinstance(self, IrAttachment)
+        key = fname[len(S3_MARKER):]
+        self._cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
+        if self._cr.fetchone()[0] == 0:
+            bucket = self._get_s3_bucket()
+            try:
+                bucket.Object(key).delete()
+            except ClientError:
+                _logger.info("_file_delete deleting s3 key %s", key, exc_info=True)
+
+    @api.autovacuum
+    def _gc_file_store(self):
+        if self._storage() != 's3':
+            return super()._gc_file_store()
+
+        assert isinstance(self, IrAttachment)
+        cr = self._cr
+        cr.commit()
+
+        cr.execute("SET LOCAL lock_timeout TO '10s'")
+        try:
+            cr.execute("LOCK ir_attachment IN SHARE MODE")
+        except psycopg2.errors.LockNotAvailable:
+            cr.rollback()
+            return False
+
+        self._gc_file_store_unsafe()
+
+        cr.commit()
+
+    def _to_http_stream(self):
+        self.ensure_one()
+        if not self.store_fname or not self.store_fname.startswith(S3_MARKER):
+            return super()._to_http_stream()
+
+        assert isinstance(self, IrAttachment)
+        key = self.store_fname[len(S3_MARKER):]
+
+        if self.res_model == 'ir.ui.view' and not self.res_id:
+            # Compiled asset bundles (web.assets_*.min.css/js) contain
+            # root-relative url() references (fonts, images) that must
+            # resolve against this server's origin. Redirecting to a
+            # presigned S3 URL changes the effective base origin and
+            # breaks those references (e.g. odoo_ui_icons fonts 400 on R2).
+            # Stream the bytes through Odoo instead of redirecting.
+            bin_data = self._file_read(self.store_fname)
+            stream = Stream(
+                mimetype=self.mimetype,
+                download_name=self.name,
+                etag=self.checksum,
+                public=self.public,
+            )
+            stream.type = 'data'
+            stream.data = bin_data
+            stream.last_modified = self.write_date
+            stream.size = len(bin_data)
+            return stream
+
+        bucket = self._get_s3_bucket()
+        try:
+            url = bucket.meta.client.generate_presigned_url(
+                'get_object',
+                Params={'Bucket': bucket.name, 'Key': key},
+                ExpiresIn=300,
+            )
+        except ClientError:
+            _logger.info("_to_http_stream generating presigned url for s3 key %s", key, exc_info=True)
+            raise NotFound()
+
+        stream = Stream(
+            mimetype=self.mimetype,
+            download_name=self.name,
+            etag=self.checksum,
+            public=self.public,
+        )
+        stream.type = 'url'
+        stream.max_age = 300
+        stream.url = url
+        return stream

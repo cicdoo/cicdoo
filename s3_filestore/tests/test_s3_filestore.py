@@ -1,0 +1,218 @@
+from unittest.mock import MagicMock, patch
+
+from botocore.exceptions import ClientError
+
+from odoo.exceptions import AccessError, UserError
+from odoo.tests.common import TransactionCase
+
+
+class TestS3Filestore(TransactionCase):
+
+    def setUp(self):
+        super().setUp()
+        self.icp = self.env['ir.config_parameter'].sudo()
+        self.icp.set_param('ir_attachment.location', 's3')
+        self.icp.set_param('s3_filestore.bucket_name', 'test-bucket')
+        self.addCleanup(self.icp.set_param, 'ir_attachment.location', 'file')
+
+    def _patch_bucket(self):
+        store = {}
+
+        def fake_object(key):
+            obj = MagicMock()
+            obj.put.side_effect = lambda Body: store.__setitem__(key, Body)
+            obj.get.side_effect = lambda: {
+                'Body': MagicMock(read=lambda size=None: store[key][:size] if size is not None else store[key]),
+            }
+            obj.delete.side_effect = lambda: store.pop(key, None)
+            return obj
+
+        bucket = MagicMock()
+        bucket.name = 'test-bucket'
+        bucket.Object.side_effect = fake_object
+
+        patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return bucket, store
+
+    def test_get_storage_domain_s3(self):
+        domain = self.env['ir.attachment']._get_storage_domain()
+        self.assertIn(('db_datas', '!=', False), domain)
+
+    def test_file_write_read_roundtrip(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(b'hello world', 'deadbeef')
+        self.assertTrue(fname.startswith('s3://'))
+        self.assertEqual(Attachment._file_read(fname), b'hello world')
+
+    def test_file_read_with_size(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(b'hello world', 'deadbeef')
+        self.assertEqual(Attachment._file_read(fname, size=5), b'hello')
+
+    def test_file_delete_refcount(self):
+        bucket, store = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        content = b'shared content'
+        att1 = Attachment.create({'name': 'a1', 'raw': content})
+        att2 = Attachment.create({'name': 'a2', 'raw': content})
+        self.assertEqual(att1.store_fname, att2.store_fname)
+        key = att1.store_fname[len('s3://'):]
+        self.assertIn(key, store)
+
+        att1.unlink()
+        self.assertIn(key, store)
+
+        att2.unlink()
+        self.assertNotIn(key, store)
+
+    def test_missing_bucket_config_raises_user_error(self):
+        self.icp.set_param('s3_filestore.bucket_name', '')
+        with self.assertRaises(UserError):
+            self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+
+    def test_get_s3_bucket_uses_configured_credentials(self):
+        self.icp.set_param('s3_filestore.access_key_id', 'AKIATESTKEY')
+        self.icp.set_param('s3_filestore.secret_access_key', 'sekrit')
+        self.icp.set_param('s3_filestore.region', 'test-region')
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.boto3') as mock_boto3:
+            mock_boto3.session.Session.return_value.resource.return_value.Bucket.return_value = MagicMock()
+            self.env['ir.attachment']._get_s3_bucket()
+            mock_boto3.session.Session.assert_called_once_with(
+                aws_access_key_id='AKIATESTKEY',
+                aws_secret_access_key='sekrit',
+                region_name='test-region',
+            )
+
+    def _create_local_attachment(self, name, content):
+        self.icp.set_param('ir_attachment.location', 'file')
+        attach = self.env['ir.attachment'].create({'name': name, 'raw': content})
+        self.icp.set_param('ir_attachment.location', 's3')
+        return attach
+
+    def test_cron_sync_migrates_pending_attachments(self):
+        self._patch_bucket()
+        att1 = self._create_local_attachment('a1', b'content one')
+        att2 = self._create_local_attachment('a2', b'content two')
+        self.assertFalse(att1.store_fname and att1.store_fname.startswith('s3://'))
+        self.assertFalse(att2.store_fname and att2.store_fname.startswith('s3://'))
+
+        while self.env['ir.attachment']._sync_batch_to_s3():
+            pass
+
+        att1.invalidate_recordset()
+        att2.invalidate_recordset()
+        self.assertTrue(att1.store_fname.startswith('s3://'))
+        self.assertTrue(att2.store_fname.startswith('s3://'))
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+    def test_cron_sync_continues_after_failure(self):
+        self._patch_bucket()
+        att_bad = self._create_local_attachment('bad', b'bad content')
+        att_good = self._create_local_attachment('good', b'good content')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def fake_write(records, vals):
+            if records.id == att_bad.id and 'raw' in vals:
+                raise RuntimeError("boom")
+            return original_write(records, vals)
+
+        with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
+            # Both attachments fit in a single default-sized batch; one call
+            # is enough to prove the good one still migrates despite the bad
+            # one failing (the bad one would remain pending for future runs).
+            self.env['ir.attachment']._sync_batch_to_s3()
+
+        att_good.invalidate_recordset()
+        self.assertTrue(att_good.store_fname.startswith('s3://'))
+        self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_failed_count', '0')), 1)
+
+    def test_trigger_s3_sync_triggers_cron_not_inline(self):
+        self.icp.set_param('s3_filestore.sync_state', 'idle')
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), 'force_storage') as mock_force_storage, \
+                patch.object(type(self.env['ir.attachment']), '_migrate') as mock_migrate:
+            self.env['ir.attachment'].trigger_s3_sync()
+            mock_trigger.assert_called_once()
+            mock_force_storage.assert_not_called()
+            mock_migrate.assert_not_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'running')
+
+    def test_get_s3_sync_status_requires_group_system(self):
+        with patch.object(type(self.env.user), 'has_group', return_value=False):
+            with self.assertRaises(AccessError):
+                self.env['ir.attachment'].get_s3_sync_status()
+            with self.assertRaises(AccessError):
+                self.env['ir.attachment'].trigger_s3_sync()
+
+    def test_to_http_stream_asset_bundle_is_not_redirected(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        bundle = Attachment.create({
+            'name': 'web.assets_web.min.css',
+            'raw': b"@font-face{src:url('/web/static/lib/x/y.woff')}",
+            'mimetype': 'text/css',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = bundle._to_http_stream()
+        self.assertEqual(stream.type, 'data')
+        self.assertIn(b"url('/web/static/lib/x/y.woff')", stream.data)
+
+    def test_to_http_stream_regular_attachment_is_redirected(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+
+    def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
+        bucket, _ = self._patch_bucket()
+        bucket.meta.client.get_bucket_cors.return_value = {
+            'CORSRules': [{
+                'AllowedMethods': ['GET', 'POST', 'PUT', 'DELETE'],
+                'AllowedOrigins': ['https://example.com'],
+                'AllowedHeaders': ['*'],
+                'ExposeHeaders': ['ETag'],
+            }],
+        }
+        # web.base.url is a protected system parameter that is always set (here,
+        # to this instance's internal bind address) — patch the origins lookup
+        # directly so this test isolates the "no extra origin configured" case,
+        # matching the "preserved, not clobbered" assertion below.
+        with patch.object(type(self.env['ir.attachment']), '_get_s3_cors_origins', return_value=[]):
+            self.env['ir.attachment']._ensure_s3_cors()
+
+        args, kwargs = bucket.meta.client.put_bucket_cors.call_args
+        rule = kwargs['CORSConfiguration']['CORSRules'][0]
+        self.assertEqual(rule['AllowedOrigins'], ['https://example.com'])  # preserved, not clobbered
+        self.assertEqual(
+            set(rule['ExposeHeaders']),
+            {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'},
+        )
+
+    def test_ensure_s3_cors_creates_rule_when_none_exists(self):
+        bucket, _ = self._patch_bucket()
+        bucket.meta.client.get_bucket_cors.side_effect = ClientError(
+            {'Error': {'Code': 'NoSuchCORSConfiguration'}}, 'GetBucketCors')
+        self.icp.set_param('s3_filestore.cors_allowed_origins', 'https://my-odoo.example.com')
+
+        self.env['ir.attachment']._ensure_s3_cors()
+
+        kwargs = bucket.meta.client.put_bucket_cors.call_args.kwargs
+        rule = kwargs['CORSConfiguration']['CORSRules'][0]
+        self.assertEqual(rule['AllowedOrigins'], ['https://my-odoo.example.com'])
+        self.assertIn('Content-Range', rule['ExposeHeaders'])
+
+    def test_cron_sync_calls_ensure_s3_cors(self):
+        self._patch_bucket()
+        with patch.object(type(self.env['ir.attachment']), '_ensure_s3_cors') as mock_ensure, \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+        mock_ensure.assert_called_once()
