@@ -216,3 +216,89 @@ class TestS3Filestore(TransactionCase):
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
         mock_ensure.assert_called_once()
+
+    def test_get_pending_local_domain_matches_s3_attachments(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
+        self.assertTrue(attach.store_fname.startswith('s3://'))
+        found = self.env['ir.attachment'].search(self.env['ir.attachment']._get_pending_local_domain())
+        self.assertIn(attach, found)
+
+    def test_sync_batch_from_s3_migrates_attachment_to_local(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3 content'})
+        key = attach.store_fname[len('s3://'):]
+        self.assertIn(key, store)
+
+        self.icp.set_param('ir_attachment.location', 'file')
+        # Scope the pending domain to this attachment only: unscoped, it also
+        # matches every attachment already on S3 in this database, which this
+        # test must not touch.
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', '=', attach.id), ('store_fname', 'like', 's3://%')]
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain):
+            while self.env['ir.attachment']._sync_batch_from_s3():
+                pass
+
+        attach.invalidate_recordset()
+        self.assertFalse(attach.store_fname.startswith('s3://'))
+        self.assertEqual(attach.raw, b'on s3 content')
+        self.assertNotIn(key, store)
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'done')
+
+    def test_cron_sync_back_idle_when_storage_is_s3(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
+
+        self.env['ir.attachment']._cron_sync_from_s3()
+
+        attach.invalidate_recordset()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'idle')
+        self.assertTrue(attach.store_fname.startswith('s3://'))
+
+    def test_cron_sync_back_continues_after_failure(self):
+        self._patch_bucket()
+        att_bad = self.env['ir.attachment'].create({'name': 'bad', 'raw': b'bad content'})
+        att_good = self.env['ir.attachment'].create({'name': 'good', 'raw': b'good content'})
+        self.icp.set_param('ir_attachment.location', 'file')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def fake_write(records, vals):
+            if records.id == att_bad.id and 'raw' in vals:
+                raise RuntimeError("boom")
+            return original_write(records, vals)
+
+        # Scope the pending domain to these two attachments only: unscoped,
+        # it also matches every attachment already on S3 in this database,
+        # which this test must not touch. A single call (like the to-S3
+        # mirror test) is enough: both attachments fit in one default-sized
+        # batch, so it proves the good one migrates despite the bad one
+        # failing (the bad one would remain pending for future runs).
+        with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write), \
+                patch.object(Attachment, '_get_pending_local_domain',
+                              return_value=[('id', 'in', [att_bad.id, att_good.id])]):
+            self.env['ir.attachment']._sync_batch_from_s3()
+
+        att_good.invalidate_recordset()
+        self.assertFalse(att_good.store_fname.startswith('s3://'))
+        self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_back_failed_count', '0')), 1)
+
+    def test_trigger_s3_sync_back_triggers_cron_not_inline(self):
+        self.icp.set_param('s3_filestore.sync_back_state', 'idle')
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), 'force_storage') as mock_force_storage, \
+                patch.object(type(self.env['ir.attachment']), '_migrate') as mock_migrate:
+            self.env['ir.attachment'].trigger_s3_sync_back()
+            mock_trigger.assert_called_once()
+            mock_force_storage.assert_not_called()
+            mock_migrate.assert_not_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'running')
+
+    def test_get_s3_sync_status_includes_pending_local_count(self):
+        self._patch_bucket()
+        self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertGreaterEqual(status['pending_local_count'], 1)
+        self.assertIn('sync_back_state', status)
