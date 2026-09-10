@@ -6,7 +6,8 @@
         <field name="inherit_id" ref="base.res_config_settings_view_form"/>
         <field name="arch" type="xml">
             <xpath expr="//form" position="inside">
-                <app data-string="S3 Filestore" string="S3 Filestore" name="s3_filestore" groups="base.group_system">
+                <app data-string="S3 Filestore" string="S3 Filestore" name="s3_filestore" groups="base.group_system"
+                     logo="/s3_filestore/static/description/icon.svg">
                     <block title="S3 Filestore" name="s3_filestore_setting_container">
                         <setting id="s3_filestore_storage_setting" string="Attachments Storage"
                                  help="Where Odoo stores attachment file content.">
