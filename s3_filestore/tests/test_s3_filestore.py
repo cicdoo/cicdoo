@@ -302,3 +302,90 @@ class TestS3Filestore(TransactionCase):
         status = self.env['ir.attachment'].get_s3_sync_status()
         self.assertGreaterEqual(status['pending_local_count'], 1)
         self.assertIn('sync_back_state', status)
+
+    def test_sync_ids_to_s3_reports_failures(self):
+        self._patch_bucket()
+        att_bad = self._create_local_attachment('bad', b'bad content')
+        att_good = self._create_local_attachment('good', b'good content')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def fake_write(records, vals):
+            if records.id == att_bad.id and 'raw' in vals:
+                raise RuntimeError("boom")
+            return original_write(records, vals)
+
+        with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
+            failures = self.env['ir.attachment']._sync_ids_to_s3(self.env, [att_bad.id, att_good.id])
+
+        self.assertEqual([f[0] for f in failures], [att_bad.id])
+        self.assertIn('boom', failures[0][1])
+        att_good.invalidate_recordset()
+        self.assertTrue(att_good.store_fname.startswith('s3://'))
+
+    def test_sync_ids_from_s3_reports_failures(self):
+        self._patch_bucket()
+        att_bad = self.env['ir.attachment'].create({'name': 'bad', 'raw': b'bad content'})
+        att_good = self.env['ir.attachment'].create({'name': 'good', 'raw': b'good content'})
+        self.icp.set_param('ir_attachment.location', 'file')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def fake_write(records, vals):
+            if records.id == att_bad.id and 'raw' in vals:
+                raise RuntimeError("boom")
+            return original_write(records, vals)
+
+        with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
+            failures = self.env['ir.attachment']._sync_ids_from_s3(self.env, [att_bad.id, att_good.id])
+
+        self.assertEqual([f[0] for f in failures], [att_bad.id])
+        self.assertIn('boom', failures[0][1])
+        att_good.invalidate_recordset()
+        self.assertFalse(att_good.store_fname.startswith('s3://'))
+
+    def test_cron_sync_to_s3_dispatches_chunks_by_concurrency(self):
+        self._patch_bucket()
+        atts = [self._create_local_attachment('a%s' % i, ('content %s' % i).encode()) for i in range(7)]
+        self.icp.set_param('s3_filestore.sync_concurrency', '3')
+
+        calls = []
+        executor_calls = []
+
+        class FakeExecutor:
+            """Runs chunks sequentially in the calling thread instead of real
+            threads, so the fake worker below can safely reuse the test's
+            single savepoint-backed cursor."""
+
+            def __init__(self, max_workers=None):
+                executor_calls.append(max_workers)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def map(self, fn, iterable):
+                return [fn(x) for x in iterable]
+
+        Attachment = type(self.env['ir.attachment'])
+
+        def fake_worker(model_self, dbname, uid, context, ids):
+            calls.append(list(ids))
+            return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids)
+
+        with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+
+        self.assertEqual(executor_calls, [3])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(sorted(id_ for chunk in calls for id_ in chunk), sorted(a.id for a in atts))
+        for att in atts:
+            att.invalidate_recordset()
+            self.assertTrue(att.store_fname.startswith('s3://'))
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')

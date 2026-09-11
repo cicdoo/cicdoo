@@ -48,6 +48,11 @@
                                 </div>
                             </div>
                         </setting>
+                        <setting id="s3_filestore_sync_setting" string="Sync Concurrency"
+                                 help="Number of attachments transferred to/from S3 in parallel per sync cron run."
+                                 invisible="ir_attachment_location != 's3'">
+                            <field name="s3_filestore_sync_concurrency"/>
+                        </setting>
                         <setting id="s3_filestore_dashboard_setting">
                             <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"
                                     string="Open S3 Sync Dashboard" icon="oi-arrow-right" class="btn-link"/>

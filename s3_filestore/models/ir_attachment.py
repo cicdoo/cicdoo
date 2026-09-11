@@ -1,6 +1,7 @@
 import logging
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import psycopg2
 from werkzeug.exceptions import NotFound
@@ -9,6 +10,7 @@ from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
 from odoo.http import Stream
+from odoo.sql_db import db_connect
 from odoo.tools import config
 
 _logger = logging.getLogger(__name__)
@@ -152,6 +154,67 @@ class IrAttachment(models.Model):
         ])
 
     @api.model
+    def _sync_ids_to_s3(self, env, ids):
+        """Migrate the given attachment ids to S3 using env's cursor.
+
+        Returns a list of (id, error) for the ones that failed.
+        """
+        failures = []
+        for attach in env['ir.attachment'].browse(ids):
+            try:
+                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+            except Exception:
+                _logger.exception("Failed to sync attachment %s to S3", attach.id)
+                failures.append((attach.id, repr(sys.exc_info()[1])))
+        return failures
+
+    @api.model
+    def _sync_ids_from_s3(self, env, ids):
+        """Migrate the given attachment ids from S3 back to local disk using env's cursor.
+
+        Returns a list of (id, error) for the ones that failed.
+        """
+        failures = []
+        for attach in env['ir.attachment'].browse(ids):
+            try:
+                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+            except Exception:
+                _logger.exception("Failed to sync attachment %s back from S3", attach.id)
+                failures.append((attach.id, repr(sys.exc_info()[1])))
+        return failures
+
+    @api.model
+    def _sync_chunk_to_s3_worker(self, dbname, uid, context, ids):
+        with db_connect(dbname).cursor() as cr:
+            env = api.Environment(cr, uid, context)
+            failures = env['ir.attachment']._sync_ids_to_s3(env, ids)
+            cr.commit()
+        return failures
+
+    @api.model
+    def _sync_chunk_from_s3_worker(self, dbname, uid, context, ids):
+        with db_connect(dbname).cursor() as cr:
+            env = api.Environment(cr, uid, context)
+            failures = env['ir.attachment']._sync_ids_from_s3(env, ids)
+            cr.commit()
+        return failures
+
+    @api.model
+    def _get_sync_concurrency(self):
+        icp = self.env['ir.config_parameter'].sudo()
+        concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '4') or '4')
+        return max(1, min(concurrency, 8))
+
+    @api.model
+    def _register_sync_failures(self, icp, failures, count_param, last_error_param):
+        if not failures:
+            return
+        failed_count = int(icp.get_param(count_param, '0') or '0')
+        icp.set_param(count_param, str(failed_count + len(failures)))
+        last_id, last_error = failures[-1]
+        icp.set_param(last_error_param, str(last_id) + ': ' + last_error)
+
+    @api.model
     def _sync_batch_to_s3(self, batch_size=100):
         """Migrate up to batch_size pending attachments to S3.
 
@@ -160,20 +223,14 @@ class IrAttachment(models.Model):
         there is more work left to do.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        pending = self.search(self._get_pending_s3_domain(), limit=batch_size)
-        if not pending:
+        pending_ids = self.search(self._get_pending_s3_domain(), limit=batch_size).ids
+        if not pending_ids:
             icp.set_param('s3_filestore.sync_state', 'done')
             icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
             return False
 
-        for attach in pending:
-            try:
-                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
-            except Exception:
-                _logger.exception("Failed to sync attachment %s to S3", attach.id)
-                failed_count = int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0')
-                icp.set_param('s3_filestore.sync_failed_count', str(failed_count + 1))
-                icp.set_param('s3_filestore.sync_last_error', str(attach.id) + ': ' + repr(sys.exc_info()[1]))
+        failures = self._sync_ids_to_s3(self.env, pending_ids)
+        self._register_sync_failures(icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
         return True
 
     @api.model
@@ -189,13 +246,32 @@ class IrAttachment(models.Model):
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
+        concurrency = self._get_sync_concurrency()
 
-        while self._sync_batch_to_s3(batch_size=batch_size):
+        while True:
+            pending_ids = self.search(self._get_pending_s3_domain(), limit=batch_size).ids
+            if not pending_ids:
+                icp.set_param('s3_filestore.sync_state', 'done')
+                icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+                break
+
+            if concurrency <= 1:
+                failures = self._sync_ids_to_s3(self.env, pending_ids)
+            else:
+                chunks = [c for c in (pending_ids[i::concurrency] for i in range(concurrency)) if c]
+                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+                with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
+                    results = list(executor.map(
+                        lambda chunk: self._sync_chunk_to_s3_worker(dbname, uid, context, chunk), chunks))
+                failures = [f for chunk_failures in results for f in chunk_failures]
+
+            self._register_sync_failures(
+                icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
             self._cr.commit()
+
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
                 return
-        self._cr.commit()
 
     @api.model
     def _sync_batch_from_s3(self, batch_size=100):
@@ -205,20 +281,15 @@ class IrAttachment(models.Model):
         (mirrors _sync_batch_to_s3). Returns whether there is more work left to do.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        pending = self.search(self._get_pending_local_domain(), limit=batch_size)
-        if not pending:
+        pending_ids = self.search(self._get_pending_local_domain(), limit=batch_size).ids
+        if not pending_ids:
             icp.set_param('s3_filestore.sync_back_state', 'done')
             icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
             return False
 
-        for attach in pending:
-            try:
-                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
-            except Exception:
-                _logger.exception("Failed to sync attachment %s back from S3", attach.id)
-                failed_count = int(icp.get_param('s3_filestore.sync_back_failed_count', '0') or '0')
-                icp.set_param('s3_filestore.sync_back_failed_count', str(failed_count + 1))
-                icp.set_param('s3_filestore.sync_back_last_error', str(attach.id) + ': ' + repr(sys.exc_info()[1]))
+        failures = self._sync_ids_from_s3(self.env, pending_ids)
+        self._register_sync_failures(
+            icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
         return True
 
     @api.model
@@ -232,13 +303,32 @@ class IrAttachment(models.Model):
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
+        concurrency = self._get_sync_concurrency()
 
-        while self._sync_batch_from_s3(batch_size=batch_size):
+        while True:
+            pending_ids = self.search(self._get_pending_local_domain(), limit=batch_size).ids
+            if not pending_ids:
+                icp.set_param('s3_filestore.sync_back_state', 'done')
+                icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
+                break
+
+            if concurrency <= 1:
+                failures = self._sync_ids_from_s3(self.env, pending_ids)
+            else:
+                chunks = [c for c in (pending_ids[i::concurrency] for i in range(concurrency)) if c]
+                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+                with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
+                    results = list(executor.map(
+                        lambda chunk: self._sync_chunk_from_s3_worker(dbname, uid, context, chunk), chunks))
+                failures = [f for chunk_failures in results for f in chunk_failures]
+
+            self._register_sync_failures(
+                icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
             self._cr.commit()
+
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
                 return
-        self._cr.commit()
 
     @api.model
     def get_s3_sync_status(self):
