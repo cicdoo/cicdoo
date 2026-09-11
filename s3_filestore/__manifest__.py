@@ -3,7 +3,7 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical',
-    'version': '19.0.1.3.0',
+    'version': '19.0.1.4.0',
     'license': 'LGPL-3',
     'depends': ['base'],
     'external_dependencies': {
@@ -23,4 +23,5 @@
     },
     'installable': True,
     'application': False,
+    'post_init_hook': 'post_init_hook',
 }

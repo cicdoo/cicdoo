@@ -7,6 +7,7 @@
                 <div class="d-grid gap-2 d-sm-flex">
                     <button class="btn btn-primary" t-on-click="onSyncNow">Sync Now</button>
                     <button class="btn btn-outline-primary" t-on-click="onSyncBack">Sync Back to Local</button>
+                    <button class="btn btn-outline-secondary" t-on-click="onRecomputeStats">Recompute Stats</button>
                     <button class="btn btn-secondary" t-on-click="load">Refresh</button>
                 </div>
             </div>
@@ -20,6 +21,12 @@
                     "Sync Back to Local" only migrates files once
                     <code>ir_attachment.location</code> is switched away from
                     <code>s3</code>; while it is still set to <code>s3</code> it has nothing to do.
+                </p>
+                <div class="alert alert-info" role="alert" t-if="!state.data.stats_computed_at">
+                    Stats have not been computed yet — click Recompute Stats.
+                </div>
+                <p class="text-muted small mb-3" t-if="state.data.stats_computed_at">
+                    Stats as of <t t-esc="state.data.stats_computed_at"/>
                 </p>
                 <div class="alert alert-danger" role="alert" t-if="state.data.sync_last_error">
                     <t t-esc="state.data.sync_last_error"/>
