@@ -33,6 +33,17 @@
                                     <label for="s3_filestore_key_prefix" class="col-lg-3"/>
                                     <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
                                 </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_public_url" class="col-lg-3"/>
+                                    <field name="s3_filestore_public_url" class="col-lg-6"
+                                           placeholder="https://cdn.example.com or https://pub-xxxx.r2.dev"/>
+                                </div>
+                                <div class="text-muted">
+                                    Only used for attachments already flagged Public in Odoo (website images,
+                                    public documents). This URL/bucket must itself be publicly readable
+                                    (e.g. a CDN or R2 public-bucket domain). Private attachments keep using
+                                    short-lived presigned URLs regardless of this setting.
+                                </div>
                             </div>
                         </setting>
                         <setting id="s3_filestore_credentials_setting" string="S3 Credentials"

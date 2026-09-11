@@ -19,6 +19,8 @@ class ResConfigSettings(models.TransientModel):
         string="Endpoint URL", config_parameter='s3_filestore.endpoint_url', groups='base.group_system')
     s3_filestore_key_prefix = fields.Char(
         string="Key Prefix", config_parameter='s3_filestore.key_prefix', groups='base.group_system')
+    s3_filestore_public_url = fields.Char(
+        string="Public URL / CDN Base URL", config_parameter='s3_filestore.public_url', groups='base.group_system')
     s3_filestore_access_key_id = fields.Char(
         string="Access Key ID", config_parameter='s3_filestore.access_key_id', groups='base.group_system')
     s3_filestore_secret_access_key = fields.Char(

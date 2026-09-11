@@ -5,6 +5,7 @@ from botocore.exceptions import ClientError
 
 from odoo import fields
 from odoo.exceptions import AccessError, UserError
+from odoo.http import STATIC_CACHE_LONG
 from odoo.tests.common import TransactionCase
 from odoo.tools import config, human_size
 
@@ -214,6 +215,42 @@ class TestS3Filestore(TransactionCase):
         attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
         stream = attach._to_http_stream()
         self.assertEqual(stream.type, 'url')
+
+    def test_to_http_stream_public_attachment_uses_configured_public_url(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'public.png', 'raw': b'fake png', 'mimetype': 'image/png', 'public': True,
+        })
+        key = attach.store_fname[len('s3://'):]
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
+        self.assertEqual(stream.max_age, STATIC_CACHE_LONG)
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_to_http_stream_private_attachment_still_presigned_when_public_url_configured(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_public_attachment_falls_back_to_presigned_without_public_url(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'public.png', 'raw': b'fake png', 'mimetype': 'image/png', 'public': True,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.max_age, 300)
+        bucket.meta.client.generate_presigned_url.assert_called_once()
 
     def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
         bucket, _ = self._patch_bucket()

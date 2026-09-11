@@ -10,7 +10,7 @@ from werkzeug.exceptions import NotFound
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
-from odoo.http import Stream
+from odoo.http import STATIC_CACHE_LONG, Stream
 from odoo.sql_db import db_connect
 from odoo.tools import config, human_size
 
@@ -82,6 +82,14 @@ class IrAttachment(models.Model):
     def _get_s3_key_prefix(self):
         prefix = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.key_prefix')
         return prefix.strip('/') + '/' if prefix else ''
+
+    @api.model
+    def _get_s3_public_url(self, key):
+        icp = self.env['ir.config_parameter'].sudo()
+        base = icp.get_param('s3_filestore.public_url')
+        if not base:
+            return None
+        return base.rstrip('/') + '/' + key
 
     @api.model
     def _get_cron_time_budget(self):
@@ -729,6 +737,20 @@ class IrAttachment(models.Model):
             stream.last_modified = self.write_date
             stream.size = len(bin_data)
             return stream
+
+        if self.public:
+            public_url = self._get_s3_public_url(key)
+            if public_url:
+                stream = Stream(
+                    mimetype=self.mimetype,
+                    download_name=self.name,
+                    etag=self.checksum,
+                    public=self.public,
+                )
+                stream.type = 'url'
+                stream.max_age = STATIC_CACHE_LONG
+                stream.url = public_url
+                return stream
 
         bucket = self._get_s3_bucket()
         try:
