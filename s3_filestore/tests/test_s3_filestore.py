@@ -731,18 +731,18 @@ class TestS3Filestore(TransactionCase):
         self.assertFalse(store)
         bucket.Object.assert_not_called()
 
-    def test_file_delete_blocked_when_neutralized(self):
+    def test_file_delete_skipped_when_neutralized(self):
         bucket, store = self._patch_bucket()
         attach = self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+        attach_id = attach.id
         key = attach.store_fname[len('s3://'):]
         self.assertIn(key, store)
 
         self.icp.set_param('database.is_neutralized', 'true')
-        with self.assertRaises(UserError):
-            attach.unlink()
+        attach.unlink()
 
         self.assertIn(key, store)
-        self.assertTrue(self.env['ir.attachment'].browse(attach.id).exists())
+        self.assertFalse(self.env['ir.attachment'].browse(attach_id).exists())
 
     def test_sync_batch_to_s3_blocked_when_neutralized(self):
         self._patch_bucket()
@@ -783,26 +783,25 @@ class TestS3Filestore(TransactionCase):
                 self.env['ir.attachment'].trigger_s3_sync()
             mock_trigger.assert_not_called()
 
-    def test_file_read_blocked_when_neutralized(self):
+    def test_file_read_returns_data_when_neutralized(self):
         self._patch_bucket()
         Attachment = self.env['ir.attachment']
         attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
 
         self.icp.set_param('database.is_neutralized', 'true')
 
-        with self.assertRaises(UserError):
-            Attachment._file_read(attach.store_fname)
-        with self.assertRaises(UserError):
-            attach._to_http_stream()
+        self.assertEqual(Attachment._file_read(attach.store_fname), b'%PDF-1.4 fake')
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
 
     def test_storage_returns_file_when_neutralized(self):
         self.icp.set_param('database.is_neutralized', 'true')
         self.assertEqual(self.env['ir.attachment']._storage(), 'file')
 
-    def test_get_s3_bucket_blocked_when_neutralized(self):
+    def test_get_s3_bucket_works_when_neutralized(self):
         self.icp.set_param('database.is_neutralized', 'true')
-        with self.assertRaises(UserError):
-            self.env['ir.attachment']._get_s3_bucket()
+        bucket = self.env['ir.attachment']._get_s3_bucket()
+        self.assertEqual(bucket.name, 'test-bucket')
 
     def test_cron_sync_from_s3_blocked_state_when_neutralized(self):
         self._patch_bucket()

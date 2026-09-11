@@ -41,7 +41,6 @@ class IrAttachment(models.Model):
 
     @api.model
     def _get_s3_bucket(self):
-        self._check_s3_access_allowed(_("accessing"))
         if boto3 is None:
             raise UserError(
                 "The 'boto3' python library is required to use S3 storage. "
@@ -621,7 +620,6 @@ class IrAttachment(models.Model):
     def _file_read(self, fname, size=None):
         if not fname.startswith(S3_MARKER):
             return super()._file_read(fname, size=size)
-        self._check_s3_access_allowed(_("reading"))
 
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
@@ -665,7 +663,11 @@ class IrAttachment(models.Model):
     def _file_delete(self, fname):
         if not fname.startswith(S3_MARKER):
             return super()._file_delete(fname)
-        self._check_s3_access_allowed(_("deleting"))
+        if self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+            _logger.info(
+                "S3 filestore: skipped deleting attachment data on a neutralized database (key %s)",
+                fname[len(S3_MARKER):])
+            return
 
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
@@ -701,7 +703,6 @@ class IrAttachment(models.Model):
         self.ensure_one()
         if not self.store_fname or not self.store_fname.startswith(S3_MARKER):
             return super()._to_http_stream()
-        self._check_s3_access_allowed(_("reading"))
 
         assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
