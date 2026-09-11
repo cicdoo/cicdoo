@@ -340,6 +340,56 @@ class TestS3Filestore(TransactionCase):
     def test_get_s3_sync_status_includes_pending_local_count(self):
         self._patch_bucket()
         self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
+        self.env['ir.attachment']._refresh_s3_stats()
         status = self.env['ir.attachment'].get_s3_sync_status()
         self.assertGreaterEqual(status['pending_local_count'], 1)
         self.assertIn('sync_back_state', status)
+
+    def test_refresh_s3_stats_populates_config_parameters(self):
+        self._patch_bucket()
+        self.env['ir.attachment']._refresh_s3_stats()
+        total_before = int(self.icp.get_param('s3_filestore.stats_total_count'))
+        synced_before = int(self.icp.get_param('s3_filestore.stats_synced_count'))
+
+        self._create_local_attachment('local1', b'local content')
+        self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
+
+        self.env['ir.attachment']._refresh_s3_stats()
+
+        self.assertEqual(int(self.icp.get_param('s3_filestore.stats_total_count')), total_before + 2)
+        self.assertEqual(int(self.icp.get_param('s3_filestore.stats_synced_count')), synced_before + 1)
+        self.assertTrue(self.icp.get_param('s3_filestore.stats_computed_at'))
+
+    def test_get_s3_sync_status_reads_cache_not_live_count(self):
+        self.icp.set_param('s3_filestore.stats_total_count', '42')
+        self.icp.set_param('s3_filestore.stats_synced_count', '10')
+        self.icp.set_param('s3_filestore.stats_pending_count', '32')
+        self.icp.set_param('s3_filestore.stats_pending_local_count', '10')
+        self.icp.set_param('s3_filestore.stats_computed_at', '2024-01-01 00:00:00')
+
+        status = self.env['ir.attachment'].get_s3_sync_status()
+
+        self.assertEqual(status['total_count'], 42)
+        self.assertEqual(status['synced_count'], 10)
+        self.assertEqual(status['pending_count'], 32)
+        self.assertEqual(status['pending_local_count'], 10)
+        self.assertEqual(status['stats_computed_at'], '2024-01-01 00:00:00')
+
+    def test_refresh_s3_stats_now_requires_group_system(self):
+        with patch.object(type(self.env.user), 'has_group', return_value=False):
+            with self.assertRaises(AccessError):
+                self.env['ir.attachment'].refresh_s3_stats_now()
+
+    def test_refresh_s3_stats_now_triggers_cron_not_inline(self):
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), '_refresh_s3_stats') as mock_refresh:
+            self.env['ir.attachment'].refresh_s3_stats_now()
+            mock_trigger.assert_called_once()
+            mock_refresh.assert_not_called()
+
+    def test_cron_sync_calls_refresh_stats(self):
+        self._patch_bucket()
+        with patch.object(type(self.env['ir.attachment']), '_refresh_s3_stats') as mock_refresh, \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+        mock_refresh.assert_called_once()

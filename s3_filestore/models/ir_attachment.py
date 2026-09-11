@@ -246,6 +246,7 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
                 return
+        self._refresh_s3_stats()
         self._cr.commit()
 
     @api.model
@@ -293,17 +294,58 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
                 return
+        self._refresh_s3_stats()
         self._cr.commit()
+
+    @api.model
+    def _refresh_s3_stats(self):
+        """Recompute the dashboard counts in a single sequential pass over
+        ir_attachment and cache them in ir.config_parameter.
+
+        Does not commit, so tests can call it directly on the test cursor
+        (mirrors _sync_batch_to_s3). The dashboard (get_s3_sync_status) only
+        ever reads the cache, so this is the only place that scans the table.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        self._cr.execute("""
+            SELECT
+                count(*) FILTER (WHERE type = 'binary') AS total_count,
+                count(*) FILTER (WHERE type = 'binary' AND store_fname LIKE 's3://%') AS synced_count,
+                count(*) FILTER (
+                    WHERE type = 'binary' AND (
+                        db_datas IS NOT NULL
+                        OR (store_fname IS NOT NULL AND store_fname NOT LIKE 's3://%')
+                    )
+                ) AS pending_count
+            FROM ir_attachment
+        """)
+        total_count, synced_count, pending_count = self._cr.fetchone()
+        icp.set_param('s3_filestore.stats_total_count', str(total_count))
+        icp.set_param('s3_filestore.stats_synced_count', str(synced_count))
+        icp.set_param('s3_filestore.stats_pending_count', str(pending_count if self._storage() == 's3' else 0))
+        icp.set_param('s3_filestore.stats_pending_local_count', str(synced_count))
+        icp.set_param('s3_filestore.stats_computed_at', fields.Datetime.now())
+
+    @api.model
+    def _cron_refresh_stats(self):
+        self._refresh_s3_stats()
+        self._cr.commit()
+
+    @api.model
+    def refresh_s3_stats_now(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        self.env.ref('s3_filestore.ir_cron_refresh_stats')._trigger()
 
     @api.model
     def get_s3_sync_status(self):
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
         icp = self.env['ir.config_parameter'].sudo()
-        total = self.search_count([('type', '=', 'binary')])
-        synced = self.search_count([('type', '=', 'binary'), ('store_fname', 'like', 's3://%')])
-        pending = self.search_count(self._get_pending_s3_domain()) if self._storage() == 's3' else 0
-        pending_local = self.search_count(self._get_pending_local_domain())
+        total = int(icp.get_param('s3_filestore.stats_total_count', '0') or '0')
+        synced = int(icp.get_param('s3_filestore.stats_synced_count', '0') or '0')
+        pending = int(icp.get_param('s3_filestore.stats_pending_count', '0') or '0')
+        pending_local = int(icp.get_param('s3_filestore.stats_pending_local_count', '0') or '0')
         return {
             'total_count': total,
             'synced_count': synced,
@@ -311,6 +353,7 @@ class IrAttachment(models.Model):
             'pending_local_count': pending_local,
             'sync_progress': (synced / total * 100) if total else 0.0,
             'storage_backend': self._storage(),
+            'stats_computed_at': icp.get_param('s3_filestore.stats_computed_at') or False,
             'sync_state': icp.get_param('s3_filestore.sync_state', 'idle'),
             'sync_started_at': icp.get_param('s3_filestore.sync_started_at') or False,
             'sync_finished_at': icp.get_param('s3_filestore.sync_finished_at') or False,

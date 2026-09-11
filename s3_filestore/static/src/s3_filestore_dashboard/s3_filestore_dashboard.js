@@ -38,6 +38,14 @@ class S3FilestoreDashboard extends Component {
         );
         await this.load();
     }
+
+    async onRecomputeStats() {
+        await this.orm.call("ir.attachment", "refresh_s3_stats_now", []);
+        this.notification.add(
+            "Recompute scheduled — numbers will update within a minute, click Refresh shortly.",
+            { type: "success" }
+        );
+    }
 }
 
 registry.category("actions").add("s3_filestore_dashboard", S3FilestoreDashboard);
