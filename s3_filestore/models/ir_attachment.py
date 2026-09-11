@@ -131,6 +131,13 @@ class IrAttachment(models.Model):
         ])
 
     @api.model
+    def _get_pending_local_domain(self):
+        return expression.AND([
+            [('type', '=', 'binary'), ('store_fname', 'like', 's3://%')],
+            ['|', ('res_field', '=', False), ('res_field', '!=', False)],
+        ])
+
+    @api.model
     def _sync_batch_to_s3(self, batch_size=100):
         """Migrate up to batch_size pending attachments to S3.
 
@@ -175,6 +182,47 @@ class IrAttachment(models.Model):
         self._cr.commit()
 
     @api.model
+    def _sync_batch_from_s3(self, batch_size=100):
+        """Migrate up to batch_size attachments still stored on S3 back to local disk.
+
+        Does not commit, so tests can call it directly on the test cursor
+        (mirrors _sync_batch_to_s3). Returns whether there is more work left to do.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        pending = self.search(self._get_pending_local_domain(), limit=batch_size)
+        if not pending:
+            icp.set_param('s3_filestore.sync_back_state', 'done')
+            icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
+            return False
+
+        for attach in pending:
+            try:
+                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+            except Exception:
+                _logger.exception("Failed to sync attachment %s back from S3", attach.id)
+                failed_count = int(icp.get_param('s3_filestore.sync_back_failed_count', '0') or '0')
+                icp.set_param('s3_filestore.sync_back_failed_count', str(failed_count + 1))
+                icp.set_param('s3_filestore.sync_back_last_error', str(attach.id) + ': ' + repr(sys.exc_info()[1]))
+        return True
+
+    @api.model
+    def _cron_sync_from_s3(self, batch_size=100, time_budget=300):
+        icp = self.env['ir.config_parameter'].sudo()
+        if self._storage() == 's3':
+            icp.set_param('s3_filestore.sync_back_state', 'idle')
+            return
+
+        icp.set_param('s3_filestore.sync_back_state', 'running')
+        start = time.time()
+
+        while self._sync_batch_from_s3(batch_size=batch_size):
+            self._cr.commit()
+            if time.time() - start > time_budget:
+                self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
+                return
+        self._cr.commit()
+
+    @api.model
     def get_s3_sync_status(self):
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
@@ -182,10 +230,12 @@ class IrAttachment(models.Model):
         total = self.search_count([('type', '=', 'binary')])
         synced = self.search_count([('type', '=', 'binary'), ('store_fname', 'like', 's3://%')])
         pending = self.search_count(self._get_pending_s3_domain()) if self._storage() == 's3' else 0
+        pending_local = self.search_count(self._get_pending_local_domain())
         return {
             'total_count': total,
             'synced_count': synced,
             'pending_count': pending,
+            'pending_local_count': pending_local,
             'sync_progress': (synced / total * 100) if total else 0.0,
             'storage_backend': self._storage(),
             'sync_state': icp.get_param('s3_filestore.sync_state', 'idle'),
@@ -193,6 +243,11 @@ class IrAttachment(models.Model):
             'sync_finished_at': icp.get_param('s3_filestore.sync_finished_at') or False,
             'sync_failed_count': int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0'),
             'sync_last_error': icp.get_param('s3_filestore.sync_last_error', ''),
+            'sync_back_state': icp.get_param('s3_filestore.sync_back_state', 'idle'),
+            'sync_back_started_at': icp.get_param('s3_filestore.sync_back_started_at') or False,
+            'sync_back_finished_at': icp.get_param('s3_filestore.sync_back_finished_at') or False,
+            'sync_back_failed_count': int(icp.get_param('s3_filestore.sync_back_failed_count', '0') or '0'),
+            'sync_back_last_error': icp.get_param('s3_filestore.sync_back_last_error', ''),
         }
 
     @api.model
@@ -207,6 +262,20 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.sync_failed_count', '0')
         icp.set_param('s3_filestore.sync_last_error', '')
         self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+        return {'already_running': False}
+
+    @api.model
+    def trigger_s3_sync_back(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        icp = self.env['ir.config_parameter'].sudo()
+        if icp.get_param('s3_filestore.sync_back_state') == 'running':
+            return {'already_running': True}
+        icp.set_param('s3_filestore.sync_back_state', 'running')
+        icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
+        icp.set_param('s3_filestore.sync_back_failed_count', '0')
+        icp.set_param('s3_filestore.sync_back_last_error', '')
+        self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
         return {'already_running': False}
 
     @api.model

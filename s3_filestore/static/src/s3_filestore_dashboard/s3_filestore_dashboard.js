@@ -27,6 +27,17 @@ class S3FilestoreDashboard extends Component {
         );
         await this.load();
     }
+
+    async onSyncBack() {
+        const result = await this.orm.call("ir.attachment", "trigger_s3_sync_back", []);
+        this.notification.add(
+            result.already_running
+                ? "A sync back is already running."
+                : "Sync back started in background — refresh to track progress.",
+            { type: result.already_running ? "warning" : "success" }
+        );
+        await this.load();
+    }
 }
 
 registry.category("actions").add("s3_filestore_dashboard", S3FilestoreDashboard);
