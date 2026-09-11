@@ -4,6 +4,7 @@ from botocore.exceptions import ClientError
 
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase
+from odoo.tools import config
 
 
 class TestS3Filestore(TransactionCase):
@@ -393,6 +394,64 @@ class TestS3Filestore(TransactionCase):
             att.invalidate_recordset()
             self.assertTrue(att.store_fname.startswith('s3://'))
         self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+    def test_cron_sync_to_s3_reschedules_on_cpu_budget(self):
+        self._patch_bucket()
+        atts = [self._create_local_attachment('a%s' % i, ('content %s' % i).encode()) for i in range(5)]
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', 'in', [a.id for a in atts])]
+        cpu_values = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+
+        def fake_cpu_time(model_self):
+            return next(cpu_values)
+
+        with patch.object(Attachment, '_get_pending_s3_domain', return_value=domain), \
+                patch.object(Attachment, '_get_process_cpu_time', autospec=True, side_effect=fake_cpu_time), \
+                patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3(batch_size=1, cpu_budget=0.5)
+
+        mock_trigger.assert_called_once()
+        for att in atts:
+            att.invalidate_recordset()
+        synced = sum(1 for a in atts if a.store_fname and a.store_fname.startswith('s3://'))
+        self.assertEqual(synced, 1)
+
+    def test_cron_sync_from_s3_reschedules_on_cpu_budget(self):
+        self._patch_bucket()
+        atts = [self.env['ir.attachment'].create(
+            {'name': 'a%s' % i, 'raw': ('content %s' % i).encode()}) for i in range(5)]
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', 'in', [a.id for a in atts]), ('store_fname', 'like', 's3://%')]
+        cpu_values = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+
+        def fake_cpu_time(model_self):
+            return next(cpu_values)
+
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain), \
+                patch.object(Attachment, '_get_process_cpu_time', autospec=True, side_effect=fake_cpu_time), \
+                patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_from_s3(batch_size=1, cpu_budget=0.5)
+
+        mock_trigger.assert_called_once()
+        for att in atts:
+            att.invalidate_recordset()
+        still_on_s3 = sum(1 for a in atts if a.store_fname and a.store_fname.startswith('s3://'))
+        self.assertEqual(still_on_s3, 4)
+
+    def test_get_cron_cpu_budget_disabled_when_limit_time_cpu_unset(self):
+        original = config['limit_time_cpu']
+        config['limit_time_cpu'] = 0
+        try:
+            self.assertIsNone(self.env['ir.attachment']._get_cron_cpu_budget())
+        finally:
+            config['limit_time_cpu'] = original
 
     def test_file_write_blocked_when_neutralized(self):
         bucket, store = self._patch_bucket()

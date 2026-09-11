@@ -1,4 +1,5 @@
 import logging
+import resource
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +86,24 @@ class IrAttachment(models.Model):
         if not effective or effective <= 0:
             return 300
         return int(effective * 0.75)
+
+    @api.model
+    def _get_cron_cpu_budget(self):
+        """CPU-time ceiling mirroring limit_time_cpu, so the sync loop
+        self-reschedules before Odoo's RLIMIT_CPU watchdog kills the whole
+        worker process (SIGXCPU accounting is process-wide, so the
+        thread-pooled sync workers count against it too, not just the
+        thread running this loop).
+        """
+        limit_cpu = config['limit_time_cpu']
+        if not limit_cpu or limit_cpu <= 0:
+            return None
+        return limit_cpu * 0.75
+
+    @api.model
+    def _get_process_cpu_time(self):
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        return usage.ru_utime + usage.ru_stime
 
     @api.model
     def _get_s3_cors_origins(self):
@@ -248,7 +267,7 @@ class IrAttachment(models.Model):
         return True
 
     @api.model
-    def _cron_sync_to_s3(self, batch_size=100, time_budget=None):
+    def _cron_sync_to_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         if self._storage() != 's3':
             icp.set_param('s3_filestore.sync_state', 'idle')
@@ -261,6 +280,9 @@ class IrAttachment(models.Model):
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
+        if cpu_budget is None:
+            cpu_budget = self._get_cron_cpu_budget()
+        cpu_start = self._get_process_cpu_time()
         concurrency = self._get_sync_concurrency()
 
         while True:
@@ -284,7 +306,9 @@ class IrAttachment(models.Model):
                 icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
             self.env.cr.commit()
 
-            if time.time() - start > time_budget:
+            if time.time() - start > time_budget or (
+                cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+            ):
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
                 return
         self._refresh_s3_stats()
@@ -309,7 +333,7 @@ class IrAttachment(models.Model):
         return True
 
     @api.model
-    def _cron_sync_from_s3(self, batch_size=100, time_budget=None):
+    def _cron_sync_from_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         if self._storage() == 's3':
             icp.set_param('s3_filestore.sync_back_state', 'idle')
@@ -319,6 +343,9 @@ class IrAttachment(models.Model):
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
+        if cpu_budget is None:
+            cpu_budget = self._get_cron_cpu_budget()
+        cpu_start = self._get_process_cpu_time()
         concurrency = self._get_sync_concurrency()
 
         while True:
@@ -342,7 +369,9 @@ class IrAttachment(models.Model):
                 icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
             self.env.cr.commit()
 
-            if time.time() - start > time_budget:
+            if time.time() - start > time_budget or (
+                cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+            ):
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
                 return
         self._refresh_s3_stats()
