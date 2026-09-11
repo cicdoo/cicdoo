@@ -416,18 +416,17 @@ class TestS3Filestore(TransactionCase):
         self.assertFalse(store)
         bucket.Object.assert_not_called()
 
-    def test_file_delete_blocked_when_neutralized(self):
+    def test_file_delete_skipped_when_neutralized(self):
         bucket, store = self._patch_bucket()
         attach = self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
         key = attach.store_fname[len('s3://'):]
         self.assertIn(key, store)
 
         self.icp.set_param('database.is_neutralized', 'true')
-        with self.assertRaises(UserError):
-            attach.unlink()
+        attach.unlink()
 
-        self.assertIn(key, store)
-        self.assertTrue(self.env['ir.attachment'].browse(attach.id).exists())
+        self.assertIn(key, store)  # S3 object untouched
+        self.assertFalse(self.env['ir.attachment'].browse(attach.id).exists())  # DB row gone
 
     def test_sync_batch_to_s3_blocked_when_neutralized(self):
         self._patch_bucket()

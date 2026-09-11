@@ -611,6 +611,11 @@ class IrAttachment(models.Model):
     def _file_delete(self, fname):
         if not fname.startswith(S3_MARKER):
             return super()._file_delete(fname)
+        if self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+            _logger.info(
+                "S3 filestore: skipped deleting attachment data on a neutralized database (key %s)",
+                fname[len(S3_MARKER):])
+            return
         self._check_s3_access_allowed(_("deleting"))
 
         assert isinstance(self, IrAttachment)
