@@ -21,7 +21,9 @@ try:
     from botocore.exceptions import ClientError
 except ImportError:
     boto3 = None
-    ClientError = Exception
+
+    class ClientError(Exception):
+        pass
     _logger.warning("boto3 is not installed, S3 filestore storage will not be available")
 
 S3_MARKER = 's3://'
@@ -55,8 +57,8 @@ class IrAttachment(models.Model):
             aws_secret_access_key=secret_key or None,
             region_name=region or None,
         )
-        resource = session.resource('s3', endpoint_url=endpoint_url or None)
-        return resource.Bucket(bucket_name)
+        s3_resource = session.resource('s3', endpoint_url=endpoint_url or None)
+        return s3_resource.Bucket(bucket_name)
 
     @api.model
     def _check_s3_write_allowed(self, action):
@@ -105,6 +107,20 @@ class IrAttachment(models.Model):
     def _get_process_cpu_time(self):
         usage = resource.getrusage(resource.RUSAGE_SELF)
         return usage.ru_utime + usage.ru_stime
+
+    @api.model
+    def _get_sync_stale_timeout(self):
+        icp = self.env['ir.config_parameter'].sudo()
+        return int(icp.get_param('s3_filestore.sync_stale_timeout', '3600') or '3600')
+
+    @api.model
+    def _is_sync_stale(self, started_at_param):
+        icp = self.env['ir.config_parameter'].sudo()
+        started_at = icp.get_param(started_at_param)
+        if not started_at:
+            return True
+        elapsed = (fields.Datetime.now() - fields.Datetime.from_string(started_at)).total_seconds()
+        return elapsed > self._get_sync_stale_timeout()
 
     @api.model
     def _get_s3_cors_origins(self):
@@ -167,7 +183,7 @@ class IrAttachment(models.Model):
         if self._storage() == 's3':
             return [
                 '|',
-                ('db_datas', '!=', False),
+                '&', ('db_datas', '!=', False), ('file_size', '>', 0),
                 '&', ('store_fname', '!=', False), ('store_fname', 'not like', 's3://%'),
             ]
         return super()._get_storage_domain()
@@ -193,7 +209,6 @@ class IrAttachment(models.Model):
         icp.set_param(f'{prefix}.slot_{slot}.file_name', attach.name or '')
         icp.set_param(f'{prefix}.slot_{slot}.store_fname', attach.store_fname or '')
         icp.set_param(f'{prefix}.slot_{slot}.file_size', str(attach.file_size or 0))
-        self.env.cr.commit()
 
     @api.model
     def _clear_sync_progress_slots(self, prefix):
@@ -291,6 +306,15 @@ class IrAttachment(models.Model):
         icp.set_param(last_error_param, str(last_id) + ': ' + last_error)
 
     @api.model
+    def _register_stuck_pending_as_failures(self, icp, pending_ids, count_param, last_error_param):
+        _logger.error(
+            "S3 filestore: %d attachment(s) did not leave the pending set after a sync "
+            "attempt (ids: %s); marking as failed and stopping instead of looping forever",
+            len(pending_ids), pending_ids)
+        failures = [(pid, "did not leave the pending set after being synced") for pid in pending_ids]
+        self._register_sync_failures(icp, failures, count_param, last_error_param)
+
+    @api.model
     def _sync_batch_to_s3(self, batch_size=100):
         """Migrate up to batch_size pending attachments to S3.
 
@@ -327,7 +351,10 @@ class IrAttachment(models.Model):
 
         self._ensure_s3_cors()
 
+        was_running = icp.get_param('s3_filestore.sync_state') == 'running'
         icp.set_param('s3_filestore.sync_state', 'running')
+        if not was_running:
+            icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
@@ -336,6 +363,7 @@ class IrAttachment(models.Model):
         cpu_start = self._get_process_cpu_time()
         concurrency = self._get_sync_concurrency()
 
+        previous_pending_ids = None
         while True:
             pending_ids = self.search(self._get_pending_s3_domain(), limit=batch_size).ids
             if not pending_ids:
@@ -343,6 +371,15 @@ class IrAttachment(models.Model):
                 icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
                 self._clear_sync_progress_slots('s3_filestore.sync')
                 break
+
+            if previous_pending_ids is not None and set(pending_ids) == previous_pending_ids:
+                self._register_stuck_pending_as_failures(
+                    icp, pending_ids, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
+                icp.set_param('s3_filestore.sync_state', 'done')
+                icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+                self._clear_sync_progress_slots('s3_filestore.sync')
+                break
+            previous_pending_ids = set(pending_ids)
 
             if concurrency <= 1:
                 on_progress = lambda attach: self._report_sync_progress('s3_filestore.sync', 0, attach)
@@ -364,6 +401,9 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget or (
                 cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
             ):
+                self._refresh_s3_stats()
+                self._clear_sync_progress_slots('s3_filestore.sync')
+                self.env.cr.commit()
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
                 return
         self._refresh_s3_stats()
@@ -395,7 +435,10 @@ class IrAttachment(models.Model):
             self._clear_sync_progress_slots('s3_filestore.sync_back')
             return
 
+        was_running = icp.get_param('s3_filestore.sync_back_state') == 'running'
         icp.set_param('s3_filestore.sync_back_state', 'running')
+        if not was_running:
+            icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
@@ -404,6 +447,7 @@ class IrAttachment(models.Model):
         cpu_start = self._get_process_cpu_time()
         concurrency = self._get_sync_concurrency()
 
+        previous_pending_ids = None
         while True:
             pending_ids = self.search(self._get_pending_local_domain(), limit=batch_size).ids
             if not pending_ids:
@@ -411,6 +455,15 @@ class IrAttachment(models.Model):
                 icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
                 self._clear_sync_progress_slots('s3_filestore.sync_back')
                 break
+
+            if previous_pending_ids is not None and set(pending_ids) == previous_pending_ids:
+                self._register_stuck_pending_as_failures(
+                    icp, pending_ids, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
+                icp.set_param('s3_filestore.sync_back_state', 'done')
+                icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
+                self._clear_sync_progress_slots('s3_filestore.sync_back')
+                break
+            previous_pending_ids = set(pending_ids)
 
             if concurrency <= 1:
                 on_progress = lambda attach: self._report_sync_progress('s3_filestore.sync_back', 0, attach)
@@ -432,6 +485,9 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget or (
                 cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
             ):
+                self._refresh_s3_stats()
+                self._clear_sync_progress_slots('s3_filestore.sync_back')
+                self.env.cr.commit()
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
                 return
         self._refresh_s3_stats()
@@ -452,7 +508,7 @@ class IrAttachment(models.Model):
                 count(*) FILTER (WHERE type = 'binary' AND store_fname LIKE 's3://%') AS synced_count,
                 count(*) FILTER (
                     WHERE type = 'binary' AND (
-                        db_datas IS NOT NULL
+                        (db_datas IS NOT NULL AND file_size > 0)
                         OR (store_fname IS NOT NULL AND store_fname NOT LIKE 's3://%')
                     )
                 ) AS pending_count
@@ -462,7 +518,9 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.stats_total_count', str(total_count))
         icp.set_param('s3_filestore.stats_synced_count', str(synced_count))
         icp.set_param('s3_filestore.stats_pending_count', str(pending_count if self._storage() == 's3' else 0))
-        icp.set_param('s3_filestore.stats_pending_local_count', str(synced_count))
+        icp.set_param(
+            's3_filestore.stats_pending_local_count',
+            str(synced_count if self._storage() != 's3' else 0))
         icp.set_param('s3_filestore.stats_computed_at', fields.Datetime.now())
 
     @api.model
@@ -513,7 +571,8 @@ class IrAttachment(models.Model):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
         self._check_s3_write_allowed(_("syncing"))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.sync_state') == 'running':
+        if icp.get_param('s3_filestore.sync_state') == 'running' and not self._is_sync_stale(
+                's3_filestore.sync_started_at'):
             return {'already_running': True}
         icp.set_param('s3_filestore.sync_state', 'running')
         icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
@@ -526,8 +585,13 @@ class IrAttachment(models.Model):
     def trigger_s3_sync_back(self):
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        if self._storage() == 's3':
+            raise UserError(_(
+                "Sync back only applies once attachment storage is switched away from S3. "
+                "Change the 'ir_attachment.location' system parameter first."))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.sync_back_state') == 'running':
+        if icp.get_param('s3_filestore.sync_back_state') == 'running' and not self._is_sync_stale(
+                's3_filestore.sync_back_started_at'):
             return {'already_running': True}
         icp.set_param('s3_filestore.sync_back_state', 'running')
         icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
@@ -548,8 +612,8 @@ class IrAttachment(models.Model):
             body = bucket.Object(key).get()['Body']
             return body.read(size) if size is not None else body.read()
         except ClientError:
-            _logger.info("_file_read reading s3 key %s", key, exc_info=True)
-        return b''
+            _logger.exception("Failed to read s3 key %s", key)
+            raise
 
     @api.model
     def _get_s3_key(self, checksum):
@@ -630,7 +694,10 @@ class IrAttachment(models.Model):
             # presigned S3 URL changes the effective base origin and
             # breaks those references (e.g. odoo_ui_icons fonts 400 on R2).
             # Stream the bytes through Odoo instead of redirecting.
-            bin_data = self._file_read(self.store_fname)
+            try:
+                bin_data = self._file_read(self.store_fname)
+            except ClientError:
+                raise NotFound()
             stream = Stream(
                 mimetype=self.mimetype,
                 download_name=self.name,
