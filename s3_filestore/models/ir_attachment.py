@@ -88,7 +88,6 @@ class IrAttachment(models.Model):
 
     @api.model
     def _get_s3_bucket(self):
-        self._check_s3_access_allowed(_("accessing"))
         return self._s3_bucket_from_config(self._get_s3_config())
 
     @api.model
@@ -581,7 +580,6 @@ class IrAttachment(models.Model):
         if not fname.startswith(S3_MARKER):
             return super()._file_read(fname)
 
-        self._check_s3_access_allowed(_("reading"))
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
         prefetched = self.env.context.get('s3_prefetch_downloads')
@@ -654,7 +652,6 @@ class IrAttachment(models.Model):
         if not self.store_fname or not self.store_fname.startswith(S3_MARKER):
             return super()._to_http_stream()
 
-        self._check_s3_access_allowed(_("reading"))
         assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
 
