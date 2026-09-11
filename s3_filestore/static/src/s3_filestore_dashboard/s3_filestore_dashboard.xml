@@ -12,6 +12,12 @@
                 </div>
             </div>
             <div class="container-fluid px-3 px-md-4 py-3 py-md-4" t-if="state.data">
+                <div class="alert alert-warning" role="alert" t-if="state.data.is_neutralized">
+                    This database has been neutralized: S3 storage is disabled and only the
+                    local filestore is used. Attachments already stored on S3 before
+                    neutralization are not accessible until the database is restored to
+                    production.
+                </div>
                 <p class="text-muted small mb-3">
                     Attachments are synced to the configured S3 (or S3-compatible) bucket.
                     Configure the storage backend, bucket and credentials via
@@ -118,7 +124,7 @@
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Sync back status</label>
-                        <span class="badge text-bg-secondary" t-esc="state.data.sync_back_state"/>
+                        <span t-attf-class="badge #{state.data.sync_back_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.sync_back_state"/>
                     </div>
                     <div class="mt-2" t-if="state.data.sync_back_active_files.length">
                         <div class="text-muted small mb-1">
