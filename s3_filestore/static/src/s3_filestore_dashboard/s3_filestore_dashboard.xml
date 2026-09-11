@@ -22,6 +22,11 @@
                     <code>ir_attachment.location</code> is switched away from
                     <code>s3</code>; while it is still set to <code>s3</code> it has nothing to do.
                 </p>
+                <div class="alert alert-warning" role="alert" t-if="state.data.is_neutralized">
+                    This database has been neutralized: attachments cannot be written to, read
+                    from, or synced with S3 storage. Only the local filestore is used until the
+                    database is no longer neutralized.
+                </div>
                 <div class="alert alert-info" role="alert" t-if="!state.data.stats_computed_at">
                     Stats have not been computed yet — click Recompute Stats.
                 </div>
@@ -81,7 +86,7 @@
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Sync progress</label>
-                        <span class="badge text-bg-secondary" t-esc="state.data.sync_state"/>
+                        <span t-attf-class="badge #{state.data.sync_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.sync_state"/>
                     </div>
                     <div class="progress"
                          role="progressbar"
@@ -101,13 +106,23 @@
                         Finished: <t t-esc="state.data.sync_finished_at"/>
                     </span>
                 </div>
+                <div class="mt-2" t-if="state.data.sync_active_files and state.data.sync_active_files.length">
+                    <label class="mb-1 small text-muted"
+                           t-esc="state.data.sync_active_files.length + ' thread(s) syncing now'"/>
+                    <ul class="list-unstyled small mb-0">
+                        <li t-foreach="state.data.sync_active_files" t-as="file" t-key="file.slot">
+                            <t t-esc="file.file_id"/> - <t t-esc="file.file_name"/>
+                            (<t t-esc="file.store_fname"/>, <t t-esc="file.file_size"/> bytes)
+                        </li>
+                    </ul>
+                </div>
                 <div class="alert alert-danger mt-3" role="alert" t-if="state.data.sync_back_last_error">
                     <t t-esc="state.data.sync_back_last_error"/>
                 </div>
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Sync back status</label>
-                        <span class="badge text-bg-secondary" t-esc="state.data.sync_back_state"/>
+                        <span t-attf-class="badge #{state.data.sync_back_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.sync_back_state"/>
                     </div>
                 </div>
                 <div class="d-flex flex-wrap gap-3 text-muted small mt-2">
@@ -117,6 +132,16 @@
                     <span t-if="state.data.sync_back_finished_at">
                         Finished: <t t-esc="state.data.sync_back_finished_at"/>
                     </span>
+                </div>
+                <div class="mt-2" t-if="state.data.sync_back_active_files and state.data.sync_back_active_files.length">
+                    <label class="mb-1 small text-muted"
+                           t-esc="state.data.sync_back_active_files.length + ' thread(s) syncing now'"/>
+                    <ul class="list-unstyled small mb-0">
+                        <li t-foreach="state.data.sync_back_active_files" t-as="file" t-key="file.slot">
+                            <t t-esc="file.file_id"/> - <t t-esc="file.file_name"/>
+                            (<t t-esc="file.store_fname"/>, <t t-esc="file.file_size"/> bytes)
+                        </li>
+                    </ul>
                 </div>
             </div>
         </div>

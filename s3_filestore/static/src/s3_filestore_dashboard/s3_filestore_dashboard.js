@@ -1,4 +1,4 @@
-import { Component, useState, onWillStart } from "@odoo/owl";
+import { Component, useState, onWillStart, useEffect } from "@odoo/owl";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 
@@ -11,6 +11,10 @@ class S3FilestoreDashboard extends Component {
         this.notification = useService("notification");
         this.state = useState({ data: null });
         onWillStart(() => this.load());
+        useEffect(() => {
+            const interval = setInterval(() => this.load(), 5000);
+            return () => clearInterval(interval);
+        });
     }
 
     async load() {

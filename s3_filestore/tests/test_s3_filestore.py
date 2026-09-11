@@ -1,7 +1,9 @@
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 from botocore.exceptions import ClientError
 
+from odoo import fields
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase
 
@@ -40,6 +42,7 @@ class TestS3Filestore(TransactionCase):
     def test_get_storage_domain_s3(self):
         domain = self.env['ir.attachment']._get_storage_domain()
         self.assertIn(('db_datas', '!=', False), domain)
+        self.assertIn(('file_size', '>', 0), domain)
 
     def test_file_write_read_roundtrip(self):
         self._patch_bucket()
@@ -331,6 +334,7 @@ class TestS3Filestore(TransactionCase):
 
     def test_trigger_s3_sync_back_triggers_cron_not_inline(self):
         self.icp.set_param('s3_filestore.sync_back_state', 'idle')
+        self.icp.set_param('ir_attachment.location', 'file')
         with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
                 patch.object(type(self.env['ir.attachment']), 'force_storage') as mock_force_storage, \
                 patch.object(type(self.env['ir.attachment']), '_migrate') as mock_migrate:
@@ -345,8 +349,15 @@ class TestS3Filestore(TransactionCase):
         self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3'})
         self.env['ir.attachment']._refresh_s3_stats()
         status = self.env['ir.attachment'].get_s3_sync_status()
-        self.assertGreaterEqual(status['pending_local_count'], 1)
+        # While actively migrating attachments *to* S3, nothing is pending
+        # migration back to local, so this must not mirror stats_synced_count.
+        self.assertEqual(status['pending_local_count'], 0)
         self.assertIn('sync_back_state', status)
+
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.env['ir.attachment']._refresh_s3_stats()
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertGreaterEqual(status['pending_local_count'], 1)
 
     def test_refresh_s3_stats_populates_config_parameters(self):
         self._patch_bucket()
@@ -397,12 +408,13 @@ class TestS3Filestore(TransactionCase):
             self.env['ir.attachment']._cron_sync_to_s3()
         mock_refresh.assert_called_once()
 
-    def test_file_write_blocked_when_neutralized(self):
+    def test_file_write_falls_back_to_local_when_neutralized(self):
         bucket, store = self._patch_bucket()
         self.icp.set_param('database.is_neutralized', 'true')
-        with self.assertRaises(UserError):
-            self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+        attach = self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+        self.assertFalse(attach.store_fname and attach.store_fname.startswith('s3://'))
         self.assertFalse(store)
+        bucket.Object.assert_not_called()
 
     def test_file_delete_blocked_when_neutralized(self):
         bucket, store = self._patch_bucket()
@@ -441,13 +453,181 @@ class TestS3Filestore(TransactionCase):
                 self.env['ir.attachment'].trigger_s3_sync()
             mock_trigger.assert_not_called()
 
-    def test_file_read_allowed_when_neutralized(self):
+    def test_file_read_blocked_when_neutralized(self):
         self._patch_bucket()
         Attachment = self.env['ir.attachment']
         attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
 
         self.icp.set_param('database.is_neutralized', 'true')
 
-        self.assertEqual(Attachment._file_read(attach.store_fname), b'%PDF-1.4 fake')
-        stream = attach._to_http_stream()
-        self.assertEqual(stream.type, 'url')
+        with self.assertRaises(UserError):
+            Attachment._file_read(attach.store_fname)
+        with self.assertRaises(UserError):
+            attach._to_http_stream()
+
+    def test_storage_returns_file_when_neutralized(self):
+        self.icp.set_param('database.is_neutralized', 'true')
+        self.assertEqual(self.env['ir.attachment']._storage(), 'file')
+
+    def test_get_s3_bucket_raises_when_neutralized(self):
+        self._patch_bucket()
+        self.icp.set_param('database.is_neutralized', 'true')
+        with self.assertRaises(UserError):
+            self.env['ir.attachment']._get_s3_bucket()
+
+    def test_sync_batch_from_s3_raises_when_neutralized(self):
+        self._patch_bucket()
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.icp.set_param('database.is_neutralized', 'true')
+        with self.assertRaises(UserError):
+            self.env['ir.attachment']._sync_batch_from_s3()
+
+    def test_trigger_s3_sync_back_raises_when_neutralized(self):
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.icp.set_param('database.is_neutralized', 'true')
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            with self.assertRaises(UserError):
+                self.env['ir.attachment'].trigger_s3_sync_back()
+            mock_trigger.assert_not_called()
+
+    def test_cron_sync_to_s3_blocked_when_neutralized(self):
+        self.icp.set_param('database.is_neutralized', 'true')
+        self.env['ir.attachment']._cron_sync_to_s3()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'blocked')
+        self.assertIn('neutralized', self.icp.get_param('s3_filestore.sync_last_error', ''))
+
+    def test_cron_sync_from_s3_blocked_when_neutralized(self):
+        self.icp.set_param('database.is_neutralized', 'true')
+        self.env['ir.attachment']._cron_sync_from_s3()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'blocked')
+        self.assertIn('neutralized', self.icp.get_param('s3_filestore.sync_back_last_error', ''))
+
+    def test_zero_byte_attachment_excluded_from_pending_s3_domain(self):
+        attach = self.env['ir.attachment'].create({'name': 'empty', 'raw': b''})
+        self.assertEqual(attach.file_size, 0)
+        pending = self.env['ir.attachment'].search(self.env['ir.attachment']._get_pending_s3_domain())
+        self.assertNotIn(attach, pending)
+
+    def test_cron_sync_to_s3_reschedules_on_cpu_budget(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self._create_local_attachment('a2', b'content two')
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), '_ensure_s3_cors'), \
+                patch.object(type(self.env['ir.attachment']), '_get_process_cpu_time', side_effect=[0, 100]), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3(batch_size=1, cpu_budget=50)
+        mock_trigger.assert_called_once()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'running')
+
+    def test_cron_sync_from_s3_reschedules_on_cpu_budget(self):
+        bucket, store = self._patch_bucket()
+        attachments = [
+            self.env['ir.attachment'].create({'name': 's3doc%d' % i, 'raw': ('content %d' % i).encode()})
+            for i in range(2)
+        ]
+        self.icp.set_param('ir_attachment.location', 'file')
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', 'in', [a.id for a in attachments]), ('store_fname', 'like', 's3://%')]
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain), \
+                patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger, \
+                patch.object(Attachment, '_get_process_cpu_time', side_effect=[0, 100]), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_from_s3(batch_size=1, cpu_budget=50)
+        mock_trigger.assert_called_once()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'running')
+
+    def test_trigger_s3_sync_stale_running_not_blocked(self):
+        self.icp.set_param('s3_filestore.sync_state', 'running')
+        stale_time = fields.Datetime.to_string(fields.Datetime.now() - timedelta(hours=2))
+        self.icp.set_param('s3_filestore.sync_started_at', stale_time)
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            result = self.env['ir.attachment'].trigger_s3_sync()
+        self.assertFalse(result['already_running'])
+        mock_trigger.assert_called_once()
+
+    def test_trigger_s3_sync_fresh_running_blocked(self):
+        self.icp.set_param('s3_filestore.sync_state', 'running')
+        self.icp.set_param('s3_filestore.sync_started_at', fields.Datetime.to_string(fields.Datetime.now()))
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            result = self.env['ir.attachment'].trigger_s3_sync()
+        self.assertTrue(result['already_running'])
+        mock_trigger.assert_not_called()
+
+    def test_trigger_s3_sync_back_raises_when_storage_is_s3(self):
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            with self.assertRaises(UserError):
+                self.env['ir.attachment'].trigger_s3_sync_back()
+            mock_trigger.assert_not_called()
+
+    def test_file_read_raises_client_error_instead_of_blanking(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'x', 'raw': b'content'})
+
+        def broken_object(key):
+            obj = MagicMock()
+            obj.get.side_effect = ClientError({'Error': {'Code': 'NoSuchKey'}}, 'GetObject')
+            return obj
+        bucket.Object.side_effect = broken_object
+
+        with self.assertRaises(ClientError):
+            self.env['ir.attachment']._file_read(attach.store_fname)
+
+    def test_sync_batch_from_s3_registers_failure_without_blanking_attachment(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3 content'})
+        original_fname = attach.store_fname
+
+        def broken_object(key):
+            obj = MagicMock()
+            obj.get.side_effect = ClientError({'Error': {'Code': 'NoSuchKey'}}, 'GetObject')
+            obj.put.side_effect = lambda Body: store.__setitem__(key, Body)
+            obj.delete.side_effect = lambda: store.pop(key, None)
+            return obj
+        bucket.Object.side_effect = broken_object
+
+        self.icp.set_param('ir_attachment.location', 'file')
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', '=', attach.id), ('store_fname', 'like', 's3://%')]
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain):
+            self.env['ir.attachment']._sync_batch_from_s3()
+
+        attach.invalidate_recordset()
+        self.assertEqual(attach.store_fname, original_fname)
+        self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_back_failed_count', '0')), 1)
+
+    def test_get_s3_sync_status_includes_neutralized_and_active_files(self):
+        self._patch_bucket()
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertIn('is_neutralized', status)
+        self.assertFalse(status['is_neutralized'])
+        self.assertEqual(status['sync_active_files'], [])
+        self.assertEqual(status['sync_back_active_files'], [])
+
+        self.icp.set_param('database.is_neutralized', 'true')
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertTrue(status['is_neutralized'])
+
+    def test_sync_batch_to_s3_reports_and_clears_active_file_slots(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.sync_thread_count', '2')
+        for i in range(4):
+            self._create_local_attachment('a%d' % i, ('content %d' % i).encode())
+
+        Attachment = type(self.env['ir.attachment'])
+        original_report = Attachment._report_sync_progress
+        captured = []
+
+        def capture(self_, prefix, slot, attach):
+            captured.append((prefix, slot, attach.id))
+            return original_report(self_, prefix, slot, attach)
+
+        with patch.object(Attachment, '_report_sync_progress', autospec=True, side_effect=capture):
+            self.env['ir.attachment']._sync_batch_to_s3()
+
+        self.assertEqual(len(captured), 4)
+        self.assertEqual({slot for _, slot, _ in captured}, {0, 1})
+
+        # Slots are cleared once the batch's write loop finishes.
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertEqual(status['sync_active_files'], [])
