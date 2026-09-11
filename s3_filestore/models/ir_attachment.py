@@ -9,6 +9,7 @@ from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
 from odoo.http import Stream
+from odoo.tools import config
 
 _logger = logging.getLogger(__name__)
 
@@ -57,6 +58,19 @@ class IrAttachment(models.Model):
     def _get_s3_key_prefix(self):
         prefix = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.key_prefix')
         return prefix.strip('/') + '/' if prefix else ''
+
+    @api.model
+    def _get_cron_time_budget(self):
+        """Best-effort ceiling for the sync loop so it self-reschedules
+        before Odoo's own cron watchdog kills the worker. Mirrors the
+        limit_time_real_cron fallback in
+        odoo.service.server.PreforkServer.__init__.
+        """
+        limit_cron = config['limit_time_real_cron']
+        effective = config['limit_time_real'] if limit_cron == -1 else limit_cron
+        if not effective or effective <= 0:
+            return 300
+        return int(effective * 0.75)
 
     @api.model
     def _get_s3_cors_origins(self):
@@ -163,7 +177,7 @@ class IrAttachment(models.Model):
         return True
 
     @api.model
-    def _cron_sync_to_s3(self, batch_size=100, time_budget=300):
+    def _cron_sync_to_s3(self, batch_size=100, time_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         if self._storage() != 's3':
             icp.set_param('s3_filestore.sync_state', 'idle')
@@ -173,6 +187,8 @@ class IrAttachment(models.Model):
 
         icp.set_param('s3_filestore.sync_state', 'running')
         start = time.time()
+        if time_budget is None:
+            time_budget = self._get_cron_time_budget()
 
         while self._sync_batch_to_s3(batch_size=batch_size):
             self._cr.commit()
@@ -206,7 +222,7 @@ class IrAttachment(models.Model):
         return True
 
     @api.model
-    def _cron_sync_from_s3(self, batch_size=100, time_budget=300):
+    def _cron_sync_from_s3(self, batch_size=100, time_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         if self._storage() == 's3':
             icp.set_param('s3_filestore.sync_back_state', 'idle')
@@ -214,6 +230,8 @@ class IrAttachment(models.Model):
 
         icp.set_param('s3_filestore.sync_back_state', 'running')
         start = time.time()
+        if time_budget is None:
+            time_budget = self._get_cron_time_budget()
 
         while self._sync_batch_from_s3(batch_size=batch_size):
             self._cr.commit()
