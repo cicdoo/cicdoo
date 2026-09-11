@@ -29,7 +29,7 @@ class TestS3Filestore(TransactionCase):
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
 
-        patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
+        patcher = patch.object(type(self.env['ir.attachment']), '_s3_bucket_from_config', return_value=bucket)
         patcher.start()
         self.addCleanup(patcher.stop)
         return bucket, store
@@ -99,6 +99,29 @@ class TestS3Filestore(TransactionCase):
         att2.invalidate_recordset()
         self.assertTrue(att1.store_fname.startswith('s3://'))
         self.assertTrue(att2.store_fname.startswith('s3://'))
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+    def test_cron_sync_migrates_pending_attachments_with_threads(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.sync_thread_count', '3')
+        attachments = [
+            self._create_local_attachment('a%d' % i, ('content %d' % i).encode())
+            for i in range(6)
+        ]
+
+        while self.env['ir.attachment']._sync_batch_to_s3():
+            pass
+
+        seen_fnames = set()
+        for i, attach in enumerate(attachments):
+            attach.invalidate_recordset()
+            self.assertTrue(attach.store_fname.startswith('s3://'))
+            seen_fnames.add(attach.store_fname)
+            self.assertEqual(
+                self.env['ir.attachment']._file_read(attach.store_fname),
+                ('content %d' % i).encode(),
+            )
+        self.assertEqual(len(seen_fnames), len(attachments))
         self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
 
     def test_cron_sync_continues_after_failure(self):
@@ -237,6 +260,32 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(attach.raw, b'on s3 content')
         self.assertNotIn(key, store)
         self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'done')
+
+    def test_sync_batch_from_s3_with_threads(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.sync_thread_count', '3')
+        attachments = [
+            self.env['ir.attachment'].create({'name': 's3doc%d' % i, 'raw': ('on s3 %d' % i).encode()})
+            for i in range(6)
+        ]
+
+        self.icp.set_param('ir_attachment.location', 'file')
+        # Scope the pending domain to these attachments only: unscoped, it
+        # also matches every attachment already on S3 in this database,
+        # which this test must not touch.
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', 'in', [a.id for a in attachments]), ('store_fname', 'like', 's3://%')]
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain):
+            while self.env['ir.attachment']._sync_batch_from_s3():
+                pass
+
+        # Content is checked per-attachment (not just presence in the fake
+        # bucket) to prove the parallel download path doesn't cross-wire
+        # results across threads.
+        for i, attach in enumerate(attachments):
+            attach.invalidate_recordset()
+            self.assertFalse(attach.store_fname.startswith('s3://'))
+            self.assertEqual(attach.raw, ('on s3 %d' % i).encode())
 
     def test_cron_sync_back_idle_when_storage_is_s3(self):
         bucket, store = self._patch_bucket()

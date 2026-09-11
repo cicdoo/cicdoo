@@ -1,6 +1,7 @@
 import logging
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import psycopg2
 from werkzeug.exceptions import NotFound
@@ -27,12 +28,7 @@ class IrAttachment(models.Model):
     _inherit = 'ir.attachment'
 
     @api.model
-    def _get_s3_bucket(self):
-        if boto3 is None:
-            raise UserError(
-                "The 'boto3' python library is required to use S3 storage. "
-                "Please install it in the Odoo environment."
-            )
+    def _get_s3_config(self):
         icp = self.env['ir.config_parameter'].sudo()
         bucket_name = icp.get_param('s3_filestore.bucket_name')
         if not bucket_name:
@@ -40,18 +36,82 @@ class IrAttachment(models.Model):
                 "S3 storage is enabled but no bucket is configured. "
                 "Please set the 's3_filestore.bucket_name' system parameter."
             )
-        region = icp.get_param('s3_filestore.region')
-        endpoint_url = icp.get_param('s3_filestore.endpoint_url')
-        access_key = icp.get_param('s3_filestore.access_key_id')
-        secret_key = icp.get_param('s3_filestore.secret_access_key')
+        return {
+            'bucket_name': bucket_name,
+            'region': icp.get_param('s3_filestore.region'),
+            'endpoint_url': icp.get_param('s3_filestore.endpoint_url'),
+            'access_key': icp.get_param('s3_filestore.access_key_id'),
+            'secret_key': icp.get_param('s3_filestore.secret_access_key'),
+        }
 
+    @api.model
+    def _s3_bucket_from_config(self, config):
+        """Build a boto3 Bucket from a config dict. Touches nothing on
+        self.env: this is the only piece of S3 access safe to call from a
+        worker thread, since the ORM cursor is not thread-safe."""
+        if boto3 is None:
+            raise UserError(
+                "The 'boto3' python library is required to use S3 storage. "
+                "Please install it in the Odoo environment."
+            )
         session = boto3.session.Session(
-            aws_access_key_id=access_key or None,
-            aws_secret_access_key=secret_key or None,
-            region_name=region or None,
+            aws_access_key_id=config['access_key'] or None,
+            aws_secret_access_key=config['secret_key'] or None,
+            region_name=config['region'] or None,
         )
-        resource = session.resource('s3', endpoint_url=endpoint_url or None)
-        return resource.Bucket(bucket_name)
+        resource = session.resource('s3', endpoint_url=config['endpoint_url'] or None)
+        return resource.Bucket(config['bucket_name'])
+
+    @api.model
+    def _get_s3_bucket(self):
+        return self._s3_bucket_from_config(self._get_s3_config())
+
+    @api.model
+    def _s3_upload_parallel(self, config, key_prefix, checksum_to_data, thread_count):
+        """Upload {checksum: data} to S3 concurrently. Returns {checksum: key}
+        for the uploads that succeeded; anything not in the result falls back
+        to the serial upload in _file_write."""
+        uploaded = {}
+
+        def _upload(checksum, data):
+            key = key_prefix + checksum[:2] + '/' + checksum
+            bucket = self._s3_bucket_from_config(config)
+            bucket.Object(key).put(Body=data)
+            return key
+
+        with ThreadPoolExecutor(max_workers=thread_count) as executor:
+            futures = {
+                executor.submit(_upload, checksum, data): checksum
+                for checksum, data in checksum_to_data.items()
+            }
+            for future in as_completed(futures):
+                checksum = futures[future]
+                try:
+                    uploaded[checksum] = future.result()
+                except Exception:
+                    _logger.exception("Failed to upload attachment content %s to S3", checksum)
+        return uploaded
+
+    @api.model
+    def _s3_download_parallel(self, config, keys, thread_count):
+        """Download the given S3 keys concurrently. Returns {key: data} for
+        the downloads that succeeded; anything not in the result falls back
+        to the serial download in _file_read."""
+        downloaded = {}
+
+        def _download(key):
+            bucket = self._s3_bucket_from_config(config)
+            return bucket.Object(key).get()['Body'].read()
+
+        with ThreadPoolExecutor(max_workers=thread_count) as executor:
+            futures = {executor.submit(_download, key): key for key in keys}
+            for future in as_completed(futures):
+                key = futures[future]
+                try:
+                    downloaded[key] = future.result()
+                except Exception:
+                    _logger.exception("Failed to download s3 key %s", key)
+        return downloaded
 
     @api.model
     def _get_s3_key_prefix(self):
@@ -152,9 +212,16 @@ class IrAttachment(models.Model):
             icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
             return False
 
+        thread_count = max(1, min(int(icp.get_param('s3_filestore.sync_thread_count', '4') or '4'), 16))
+        config = self._get_s3_config()
+        key_prefix = self._get_s3_key_prefix()
+        checksum_to_data = {attach.checksum: attach.raw for attach in pending if attach.checksum}
+        uploaded = self._s3_upload_parallel(config, key_prefix, checksum_to_data, thread_count)
+
         for attach in pending:
             try:
-                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+                attach.with_context(s3_prefetch_uploads=uploaded).write(
+                    {'raw': attach.raw, 'mimetype': attach.mimetype})
             except Exception:
                 _logger.exception("Failed to sync attachment %s to S3", attach.id)
                 failed_count = int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0')
@@ -195,7 +262,13 @@ class IrAttachment(models.Model):
             icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
             return False
 
+        thread_count = max(1, min(int(icp.get_param('s3_filestore.sync_thread_count', '4') or '4'), 16))
+        config = self._get_s3_config()
+        keys = {attach.store_fname[len(S3_MARKER):] for attach in pending if attach.store_fname}
+        downloaded = self._s3_download_parallel(config, keys, thread_count)
+
         for attach in pending:
+            attach = attach.with_context(s3_prefetch_downloads=downloaded)
             try:
                 attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
             except Exception:
@@ -285,6 +358,9 @@ class IrAttachment(models.Model):
 
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
+        prefetched = self.env.context.get('s3_prefetch_downloads')
+        if prefetched and key in prefetched:
+            return prefetched[key]
         bucket = self._get_s3_bucket()
         try:
             return bucket.Object(key).get()['Body'].read()
@@ -299,6 +375,9 @@ class IrAttachment(models.Model):
 
         assert isinstance(self, IrAttachment)
         key = self._get_s3_key_prefix() + checksum[:2] + '/' + checksum
+        prefetched = self.env.context.get('s3_prefetch_uploads')
+        if prefetched and checksum in prefetched:
+            return S3_MARKER + prefetched[checksum]
         bucket = self._get_s3_bucket()
         bucket.Object(key).put(Body=bin_value)
         return S3_MARKER + key

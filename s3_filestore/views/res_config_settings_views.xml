@@ -33,6 +33,14 @@
                                     <label for="s3_filestore_key_prefix" class="col-lg-3"/>
                                     <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
                                 </div>
+                                <div class="row mt8">
+                                    <label for="s3_filestore_sync_thread_count" class="col-lg-3"/>
+                                    <field name="s3_filestore_sync_thread_count" class="col-lg-6"/>
+                                    <div class="text-muted col-lg-12">
+                                        Parallel upload/download workers used when syncing large batches of
+                                        attachments to or from S3.
+                                    </div>
+                                </div>
                             </div>
                         </setting>
                         <setting id="s3_filestore_credentials_setting" string="S3 Credentials"

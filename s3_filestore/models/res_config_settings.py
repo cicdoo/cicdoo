@@ -23,3 +23,6 @@ class ResConfigSettings(models.TransientModel):
         string="Access Key ID", config_parameter='s3_filestore.access_key_id', groups='base.group_system')
     s3_filestore_secret_access_key = fields.Char(
         string="Secret Access Key", config_parameter='s3_filestore.secret_access_key', groups='base.group_system')
+    s3_filestore_sync_thread_count = fields.Integer(
+        string="Sync Threads", config_parameter='s3_filestore.sync_thread_count',
+        default=4, groups='base.group_system')
