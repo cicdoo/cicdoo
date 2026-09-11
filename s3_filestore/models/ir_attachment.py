@@ -189,7 +189,9 @@ class IrAttachment(models.Model):
     @api.model
     def _report_sync_progress(self, prefix, slot, attach):
         icp = self.env['ir.config_parameter'].sudo()
+        icp.set_param(f'{prefix}.slot_{slot}.file_id', str(attach.id))
         icp.set_param(f'{prefix}.slot_{slot}.file_name', attach.name or '')
+        icp.set_param(f'{prefix}.slot_{slot}.store_fname', attach.store_fname or '')
         icp.set_param(f'{prefix}.slot_{slot}.file_size', str(attach.file_size or 0))
         self.env.cr.commit()
 
@@ -197,7 +199,9 @@ class IrAttachment(models.Model):
     def _clear_sync_progress_slots(self, prefix):
         icp = self.env['ir.config_parameter'].sudo()
         for slot in range(MAX_SYNC_SLOTS):
+            icp.set_param(f'{prefix}.slot_{slot}.file_id', '0')
             icp.set_param(f'{prefix}.slot_{slot}.file_name', '')
+            icp.set_param(f'{prefix}.slot_{slot}.store_fname', '')
             icp.set_param(f'{prefix}.slot_{slot}.file_size', '0')
 
     @api.model
@@ -208,7 +212,13 @@ class IrAttachment(models.Model):
             name = icp.get_param(f'{prefix}.slot_{slot}.file_name')
             if name:
                 size = int(icp.get_param(f'{prefix}.slot_{slot}.file_size', '0') or '0')
-                active.append({'slot': slot, 'name': name, 'size': human_size(size)})
+                active.append({
+                    'slot': slot,
+                    'id': int(icp.get_param(f'{prefix}.slot_{slot}.file_id', '0') or '0'),
+                    'name': name,
+                    'store_fname': icp.get_param(f'{prefix}.slot_{slot}.store_fname', ''),
+                    'size': human_size(size),
+                })
         return active
 
     @api.model
@@ -307,7 +317,13 @@ class IrAttachment(models.Model):
             icp.set_param('s3_filestore.sync_state', 'idle')
             self._clear_sync_progress_slots('s3_filestore.sync')
             return
-        self._check_s3_write_allowed(_("syncing"))
+        try:
+            self._check_s3_write_allowed(_("syncing"))
+        except UserError as e:
+            icp.set_param('s3_filestore.sync_state', 'blocked')
+            icp.set_param('s3_filestore.sync_last_error', str(e))
+            self._clear_sync_progress_slots('s3_filestore.sync')
+            return
 
         self._ensure_s3_cors()
 

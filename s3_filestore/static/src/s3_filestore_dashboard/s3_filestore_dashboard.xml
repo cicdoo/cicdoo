@@ -81,7 +81,7 @@
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Sync progress</label>
-                        <span class="badge text-bg-secondary" t-esc="state.data.sync_state"/>
+                        <span t-attf-class="badge #{state.data.sync_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.sync_state"/>
                     </div>
                     <div class="progress"
                          role="progressbar"
@@ -99,7 +99,8 @@
                     </div>
                     <ul class="list-unstyled small mb-0">
                         <li t-foreach="state.data.sync_active_files" t-as="f" t-key="f.slot">
-                            #<t t-esc="f.slot"/>: <strong t-esc="f.name"/> (<t t-esc="f.size"/>)
+                            #<t t-esc="f.slot"/>: <strong t-esc="f.name"/>
+                            <span class="text-muted"> (id <t t-esc="f.id"/>, <t t-esc="f.store_fname"/>, <t t-esc="f.size"/>)</span>
                         </li>
                     </ul>
                 </div>
@@ -125,7 +126,8 @@
                         </div>
                         <ul class="list-unstyled small mb-0">
                             <li t-foreach="state.data.sync_back_active_files" t-as="f" t-key="f.slot">
-                                #<t t-esc="f.slot"/>: <strong t-esc="f.name"/> (<t t-esc="f.size"/>)
+                                #<t t-esc="f.slot"/>: <strong t-esc="f.name"/>
+                                <span class="text-muted"> (id <t t-esc="f.id"/>, <t t-esc="f.store_fname"/>, <t t-esc="f.size"/>)</span>
                             </li>
                         </ul>
                     </div>

@@ -318,7 +318,7 @@ class TestS3Filestore(TransactionCase):
         def fake_worker(model_self, dbname, uid, context, ids, slot):
             def on_progress(attach):
                 self.env['ir.attachment']._report_sync_progress('s3_filestore.sync_back', slot, attach)
-                calls.append((slot, attach.name))
+                calls.append((slot, attach.id, attach.name))
             return self.env['ir.attachment']._sync_ids_from_s3(self.env, ids, on_progress=on_progress)
 
         with patch.object(Attachment, '_sync_chunk_from_s3_worker', autospec=True, side_effect=fake_worker), \
@@ -328,7 +328,8 @@ class TestS3Filestore(TransactionCase):
             self.env['ir.attachment']._cron_sync_from_s3()
 
         self.assertEqual(len(calls), 3)
-        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+        self.assertEqual({slot for slot, _, _ in calls}, {0, 1, 2})
+        self.assertTrue(all(id_ for _, id_, _ in calls))
 
     def test_cron_sync_from_s3_clears_slots_on_completion(self):
         self._patch_bucket()
@@ -347,6 +348,8 @@ class TestS3Filestore(TransactionCase):
             # get_param()'s default kicks in here: an empty string is falsy,
             # so a cleared slot reads back as False, not ''.
             self.assertFalse(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.file_name'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.file_id'), '0')
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.store_fname'))
             self.assertEqual(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.file_size'), '0')
 
     def test_trigger_s3_sync_back_triggers_cron_not_inline(self):
@@ -369,21 +372,27 @@ class TestS3Filestore(TransactionCase):
         self.assertIn('sync_back_state', status)
 
     def test_get_s3_sync_status_includes_active_files(self):
+        self.icp.set_param('s3_filestore.sync.slot_0.file_id', '10')
         self.icp.set_param('s3_filestore.sync.slot_0.file_name', 'a.txt')
+        self.icp.set_param('s3_filestore.sync.slot_0.store_fname', '/tmp/a.txt')
         self.icp.set_param('s3_filestore.sync.slot_0.file_size', '1024')
+        self.icp.set_param('s3_filestore.sync.slot_2.file_id', '20')
         self.icp.set_param('s3_filestore.sync.slot_2.file_name', 'b.txt')
+        self.icp.set_param('s3_filestore.sync.slot_2.store_fname', '/tmp/b.txt')
         self.icp.set_param('s3_filestore.sync.slot_2.file_size', '2048')
+        self.icp.set_param('s3_filestore.sync_back.slot_1.file_id', '30')
         self.icp.set_param('s3_filestore.sync_back.slot_1.file_name', 'c.txt')
+        self.icp.set_param('s3_filestore.sync_back.slot_1.store_fname', 's3://ab/cdef')
         self.icp.set_param('s3_filestore.sync_back.slot_1.file_size', '512')
 
         status = self.env['ir.attachment'].get_s3_sync_status()
 
         self.assertEqual(status['sync_active_files'], [
-            {'slot': 0, 'name': 'a.txt', 'size': human_size(1024)},
-            {'slot': 2, 'name': 'b.txt', 'size': human_size(2048)},
+            {'slot': 0, 'id': 10, 'name': 'a.txt', 'store_fname': '/tmp/a.txt', 'size': human_size(1024)},
+            {'slot': 2, 'id': 20, 'name': 'b.txt', 'store_fname': '/tmp/b.txt', 'size': human_size(2048)},
         ])
         self.assertEqual(status['sync_back_active_files'], [
-            {'slot': 1, 'name': 'c.txt', 'size': human_size(512)},
+            {'slot': 1, 'id': 30, 'name': 'c.txt', 'store_fname': 's3://ab/cdef', 'size': human_size(512)},
         ])
 
     def test_sync_ids_to_s3_reports_failures(self):
@@ -506,7 +515,7 @@ class TestS3Filestore(TransactionCase):
         def fake_worker(model_self, dbname, uid, context, ids, slot):
             def on_progress(attach):
                 self.env['ir.attachment']._report_sync_progress('s3_filestore.sync', slot, attach)
-                calls.append((slot, attach.name))
+                calls.append((slot, attach.id, attach.name))
             return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids, on_progress=on_progress)
 
         with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
@@ -515,7 +524,8 @@ class TestS3Filestore(TransactionCase):
             self.env['ir.attachment']._cron_sync_to_s3()
 
         self.assertEqual(len(calls), 3)
-        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+        self.assertEqual({slot for slot, _, _ in calls}, {0, 1, 2})
+        self.assertTrue(all(id_ for _, id_, _ in calls))
 
     def test_cron_sync_to_s3_clears_slots_on_completion(self):
         self._patch_bucket()
@@ -530,6 +540,8 @@ class TestS3Filestore(TransactionCase):
             # get_param()'s default kicks in here: an empty string is falsy,
             # so a cleared slot reads back as False, not ''.
             self.assertFalse(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_name'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_id'), '0')
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync.slot_{slot}.store_fname'))
             self.assertEqual(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_size'), '0')
 
     def test_cron_sync_to_s3_concurrency_1_uses_single_slot(self):
@@ -637,6 +649,21 @@ class TestS3Filestore(TransactionCase):
 
         with self.assertRaises(UserError):
             self.env['ir.attachment']._sync_batch_to_s3()
+
+    def test_cron_sync_to_s3_neutralized_sets_blocked_state_without_raising(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self.icp.set_param('database.is_neutralized', 'true')
+
+        self.env['ir.attachment']._cron_sync_to_s3()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'blocked')
+        self.assertIn('neutralized', self.icp.get_param('s3_filestore.sync_last_error', ''))
+        for slot in range(8):
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_name'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_id'), '0')
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync.slot_{slot}.store_fname'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_size'), '0')
 
     def test_ensure_s3_cors_blocked_when_neutralized(self):
         bucket, _ = self._patch_bucket()
