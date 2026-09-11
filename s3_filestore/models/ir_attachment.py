@@ -45,6 +45,18 @@ class IrAttachment(models.Model):
         }
 
     @api.model
+    def _check_s3_write_allowed(self, action):
+        if not self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+            return
+        _logger.error(
+            "S3 filestore: blocked attempt to %s attachment data on a neutralized database", action)
+        raise UserError(_(
+            "This database has been neutralized: %(action)s attachments on S3 storage is "
+            "disabled. Reading existing files is still allowed.",
+            action=action,
+        ))
+
+    @api.model
     def _s3_bucket_from_config(self, config):
         """Build a boto3 Bucket from a config dict. Touches nothing on
         self.env: this is the only piece of S3 access safe to call from a
@@ -129,6 +141,7 @@ class IrAttachment(models.Model):
 
     @api.model
     def _ensure_s3_cors(self):
+        self._check_s3_write_allowed(_("configuring"))
         bucket = self._get_s3_bucket()
         client = bucket.meta.client
         origins = set(self._get_s3_cors_origins())
@@ -205,6 +218,7 @@ class IrAttachment(models.Model):
         (mirrors _gc_file_store_unsafe vs _gc_file_store). Returns whether
         there is more work left to do.
         """
+        self._check_s3_write_allowed(_("syncing"))
         icp = self.env['ir.config_parameter'].sudo()
         pending = self.search(self._get_pending_s3_domain(), limit=batch_size)
         if not pending:
@@ -235,6 +249,7 @@ class IrAttachment(models.Model):
         if self._storage() != 's3':
             icp.set_param('s3_filestore.sync_state', 'idle')
             return
+        self._check_s3_write_allowed(_("syncing"))
 
         self._ensure_s3_cors()
 
@@ -370,6 +385,7 @@ class IrAttachment(models.Model):
     def trigger_s3_sync(self):
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        self._check_s3_write_allowed(_("syncing"))
         icp = self.env['ir.config_parameter'].sudo()
         if icp.get_param('s3_filestore.sync_state') == 'running':
             return {'already_running': True}
@@ -415,6 +431,7 @@ class IrAttachment(models.Model):
     def _file_write(self, bin_value, checksum):
         if self._storage() != 's3':
             return super()._file_write(bin_value, checksum)
+        self._check_s3_write_allowed(_("uploading"))
 
         assert isinstance(self, IrAttachment)
         key = self._get_s3_key_prefix() + checksum[:2] + '/' + checksum
@@ -429,6 +446,7 @@ class IrAttachment(models.Model):
     def _file_delete(self, fname):
         if not fname.startswith(S3_MARKER):
             return super()._file_delete(fname)
+        self._check_s3_write_allowed(_("deleting"))
 
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]

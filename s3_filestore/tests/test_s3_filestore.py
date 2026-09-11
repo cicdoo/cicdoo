@@ -13,6 +13,9 @@ class TestS3Filestore(TransactionCase):
         self.icp = self.env['ir.config_parameter'].sudo()
         self.icp.set_param('ir_attachment.location', 's3')
         self.icp.set_param('s3_filestore.bucket_name', 'test-bucket')
+        # This instance may itself be neutralized; tests must control this
+        # parameter explicitly rather than inherit whatever the live DB has.
+        self.icp.set_param('database.is_neutralized', False)
         self.addCleanup(self.icp.set_param, 'ir_attachment.location', 'file')
 
     def _patch_bucket(self):
@@ -393,3 +396,58 @@ class TestS3Filestore(TransactionCase):
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
         mock_refresh.assert_called_once()
+
+    def test_file_write_blocked_when_neutralized(self):
+        bucket, store = self._patch_bucket()
+        self.icp.set_param('database.is_neutralized', 'true')
+        with self.assertRaises(UserError):
+            self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+        self.assertFalse(store)
+
+    def test_file_delete_blocked_when_neutralized(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'x', 'raw': b'test'})
+        key = attach.store_fname[len('s3://'):]
+        self.assertIn(key, store)
+
+        self.icp.set_param('database.is_neutralized', 'true')
+        with self.assertRaises(UserError):
+            attach.unlink()
+
+        self.assertIn(key, store)
+        self.assertTrue(self.env['ir.attachment'].browse(attach.id).exists())
+
+    def test_sync_batch_to_s3_blocked_when_neutralized(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self.icp.set_param('database.is_neutralized', 'true')
+
+        with self.assertRaises(UserError):
+            self.env['ir.attachment']._sync_batch_to_s3()
+
+    def test_ensure_s3_cors_blocked_when_neutralized(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('database.is_neutralized', 'true')
+
+        with self.assertRaises(UserError):
+            self.env['ir.attachment']._ensure_s3_cors()
+
+        bucket.meta.client.put_bucket_cors.assert_not_called()
+
+    def test_trigger_s3_sync_blocked_when_neutralized(self):
+        self.icp.set_param('database.is_neutralized', 'true')
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            with self.assertRaises(UserError):
+                self.env['ir.attachment'].trigger_s3_sync()
+            mock_trigger.assert_not_called()
+
+    def test_file_read_allowed_when_neutralized(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({'name': 'doc.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf'})
+
+        self.icp.set_param('database.is_neutralized', 'true')
+
+        self.assertEqual(Attachment._file_read(attach.store_fname), b'%PDF-1.4 fake')
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
