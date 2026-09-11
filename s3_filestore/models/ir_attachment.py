@@ -282,7 +282,7 @@ class IrAttachment(models.Model):
 
             self._register_sync_failures(
                 icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
-            self._cr.commit()
+            self.env.cr.commit()
 
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
@@ -340,7 +340,7 @@ class IrAttachment(models.Model):
 
             self._register_sync_failures(
                 icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
-            self._cr.commit()
+            self.env.cr.commit()
 
             if time.time() - start > time_budget:
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
@@ -357,7 +357,7 @@ class IrAttachment(models.Model):
         ever reads the cache, so this is the only place that scans the table.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        self._cr.execute("""
+        self.env.cr.execute("""
             SELECT
                 count(*) FILTER (WHERE type = 'binary') AS total_count,
                 count(*) FILTER (WHERE type = 'binary' AND store_fname LIKE 's3://%') AS synced_count,
@@ -369,7 +369,7 @@ class IrAttachment(models.Model):
                 ) AS pending_count
             FROM ir_attachment
         """)
-        total_count, synced_count, pending_count = self._cr.fetchone()
+        total_count, synced_count, pending_count = self.env.cr.fetchone()
         icp.set_param('s3_filestore.stats_total_count', str(total_count))
         icp.set_param('s3_filestore.stats_synced_count', str(synced_count))
         icp.set_param('s3_filestore.stats_pending_count', str(pending_count if self._storage() == 's3' else 0))
@@ -379,7 +379,7 @@ class IrAttachment(models.Model):
     @api.model
     def _cron_refresh_stats(self):
         self._refresh_s3_stats()
-        self._cr.commit()
+        self.env.cr.commit()
 
     @api.model
     def refresh_s3_stats_now(self):
@@ -496,8 +496,8 @@ class IrAttachment(models.Model):
 
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
-        self._cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
-        if self._cr.fetchone()[0] == 0:
+        self.env.cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
+        if self.env.cr.fetchone()[0] == 0:
             bucket = self._get_s3_bucket()
             try:
                 bucket.Object(key).delete()
@@ -510,7 +510,7 @@ class IrAttachment(models.Model):
             return super()._gc_file_store()
 
         assert isinstance(self, IrAttachment)
-        cr = self._cr
+        cr = self.env.cr
         cr.commit()
 
         cr.execute("SET LOCAL lock_timeout TO '10s'")
