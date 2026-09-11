@@ -4,7 +4,7 @@ from botocore.exceptions import ClientError
 
 from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import TransactionCase
-from odoo.tools import config
+from odoo.tools import config, human_size
 
 
 class TestS3Filestore(TransactionCase):
@@ -289,6 +289,66 @@ class TestS3Filestore(TransactionCase):
         self.assertFalse(att_good.store_fname.startswith('s3://'))
         self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_back_failed_count', '0')), 1)
 
+    def test_cron_sync_from_s3_reports_active_files_per_slot(self):
+        self._patch_bucket()
+        atts = [self.env['ir.attachment'].create(
+            {'name': 'a%s' % i, 'raw': ('content %s' % i).encode()}) for i in range(3)]
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.icp.set_param('s3_filestore.sync_concurrency', '3')
+
+        class FakeExecutor:
+            def __init__(self, max_workers=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def map(self, fn, iterable):
+                return [fn(x) for x in iterable]
+
+        Attachment = type(self.env['ir.attachment'])
+        # Scope the pending domain to these attachments only: unscoped, it also
+        # matches every attachment already on S3 in this database.
+        domain = [('id', 'in', [a.id for a in atts]), ('store_fname', 'like', 's3://%')]
+        calls = []
+
+        def fake_worker(model_self, dbname, uid, context, ids, slot):
+            def on_progress(attach):
+                self.env['ir.attachment']._report_sync_progress('s3_filestore.sync_back', slot, attach)
+                calls.append((slot, attach.name))
+            return self.env['ir.attachment']._sync_ids_from_s3(self.env, ids, on_progress=on_progress)
+
+        with patch.object(Attachment, '_sync_chunk_from_s3_worker', autospec=True, side_effect=fake_worker), \
+                patch.object(Attachment, '_get_pending_local_domain', return_value=domain), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_from_s3()
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+
+    def test_cron_sync_from_s3_clears_slots_on_completion(self):
+        self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 's3doc', 'raw': b'on s3 content'})
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', '=', attach.id), ('store_fname', 'like', 's3://%')]
+        with patch.object(Attachment, '_get_pending_local_domain', return_value=domain), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_from_s3()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'done')
+        for slot in range(8):
+            # get_param()'s default kicks in here: an empty string is falsy,
+            # so a cleared slot reads back as False, not ''.
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.file_name'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync_back.slot_{slot}.file_size'), '0')
+
     def test_trigger_s3_sync_back_triggers_cron_not_inline(self):
         self.icp.set_param('s3_filestore.sync_back_state', 'idle')
         with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
@@ -307,6 +367,24 @@ class TestS3Filestore(TransactionCase):
         status = self.env['ir.attachment'].get_s3_sync_status()
         self.assertGreaterEqual(status['pending_local_count'], 1)
         self.assertIn('sync_back_state', status)
+
+    def test_get_s3_sync_status_includes_active_files(self):
+        self.icp.set_param('s3_filestore.sync.slot_0.file_name', 'a.txt')
+        self.icp.set_param('s3_filestore.sync.slot_0.file_size', '1024')
+        self.icp.set_param('s3_filestore.sync.slot_2.file_name', 'b.txt')
+        self.icp.set_param('s3_filestore.sync.slot_2.file_size', '2048')
+        self.icp.set_param('s3_filestore.sync_back.slot_1.file_name', 'c.txt')
+        self.icp.set_param('s3_filestore.sync_back.slot_1.file_size', '512')
+
+        status = self.env['ir.attachment'].get_s3_sync_status()
+
+        self.assertEqual(status['sync_active_files'], [
+            {'slot': 0, 'name': 'a.txt', 'size': human_size(1024)},
+            {'slot': 2, 'name': 'b.txt', 'size': human_size(2048)},
+        ])
+        self.assertEqual(status['sync_back_active_files'], [
+            {'slot': 1, 'name': 'c.txt', 'size': human_size(512)},
+        ])
 
     def test_sync_ids_to_s3_reports_failures(self):
         self._patch_bucket()
@@ -378,8 +456,8 @@ class TestS3Filestore(TransactionCase):
 
         Attachment = type(self.env['ir.attachment'])
 
-        def fake_worker(model_self, dbname, uid, context, ids):
-            calls.append(list(ids))
+        def fake_worker(model_self, dbname, uid, context, ids, slot):
+            calls.append((slot, list(ids)))
             return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids)
 
         with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
@@ -389,11 +467,90 @@ class TestS3Filestore(TransactionCase):
 
         self.assertEqual(executor_calls, [3])
         self.assertEqual(len(calls), 3)
-        self.assertEqual(sorted(id_ for chunk in calls for id_ in chunk), sorted(a.id for a in atts))
+        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+        # 7 ids split i::3 across 3 slots yields chunk sizes 3, 2, 2 (order not guaranteed).
+        self.assertEqual(sorted(len(ids) for _, ids in calls), [2, 2, 3])
+        self.assertEqual(sorted(id_ for _, chunk in calls for id_ in chunk), sorted(a.id for a in atts))
         for att in atts:
             att.invalidate_recordset()
             self.assertTrue(att.store_fname.startswith('s3://'))
         self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+    def test_cron_sync_to_s3_reports_active_files_per_slot(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self._create_local_attachment('a2', b'content two')
+        self._create_local_attachment('a3', b'content three')
+        self.icp.set_param('s3_filestore.sync_concurrency', '3')
+
+        class FakeExecutor:
+            """See test_cron_sync_to_s3_dispatches_chunks_by_concurrency: runs
+            chunks sequentially in the calling thread so the fake worker can
+            safely reuse the test's own savepoint-backed cursor."""
+
+            def __init__(self, max_workers=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def map(self, fn, iterable):
+                return [fn(x) for x in iterable]
+
+        Attachment = type(self.env['ir.attachment'])
+        calls = []
+
+        def fake_worker(model_self, dbname, uid, context, ids, slot):
+            def on_progress(attach):
+                self.env['ir.attachment']._report_sync_progress('s3_filestore.sync', slot, attach)
+                calls.append((slot, attach.name))
+            return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids, on_progress=on_progress)
+
+        with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+
+    def test_cron_sync_to_s3_clears_slots_on_completion(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        with patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+        for slot in range(8):
+            # get_param()'s default kicks in here: an empty string is falsy,
+            # so a cleared slot reads back as False, not ''.
+            self.assertFalse(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_name'))
+            self.assertEqual(self.icp.get_param(f's3_filestore.sync.slot_{slot}.file_size'), '0')
+
+    def test_cron_sync_to_s3_concurrency_1_uses_single_slot(self):
+        self._patch_bucket()
+        self._create_local_attachment('a1', b'content one')
+        self._create_local_attachment('a2', b'content two')
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        calls = []
+
+        def fake_report(model_self, prefix, slot, attach):
+            calls.append((prefix, slot, attach.name))
+
+        with patch.object(type(self.env['ir.attachment']), '_report_sync_progress',
+                          autospec=True, side_effect=fake_report), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3()
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual({slot for _, slot, _ in calls}, {0})
+        self.assertEqual({prefix for prefix, _, _ in calls}, {'s3_filestore.sync'})
 
     def test_cron_sync_to_s3_reschedules_on_cpu_budget(self):
         self._patch_bucket()

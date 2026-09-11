@@ -93,6 +93,16 @@
                              t-esc="Math.round(state.data.sync_progress) + '%'"/>
                     </div>
                 </div>
+                <div class="mt-2" t-if="state.data.sync_active_files.length">
+                    <div class="text-muted small mb-1">
+                        <t t-esc="state.data.sync_active_files.length"/> thread(s) syncing now:
+                    </div>
+                    <ul class="list-unstyled small mb-0">
+                        <li t-foreach="state.data.sync_active_files" t-as="f" t-key="f.slot">
+                            #<t t-esc="f.slot"/>: <strong t-esc="f.name"/> (<t t-esc="f.size"/>)
+                        </li>
+                    </ul>
+                </div>
                 <div class="d-flex flex-wrap gap-3 text-muted small mt-3">
                     <span t-if="state.data.sync_started_at">
                         Started: <t t-esc="state.data.sync_started_at"/>
@@ -108,6 +118,16 @@
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Sync back status</label>
                         <span class="badge text-bg-secondary" t-esc="state.data.sync_back_state"/>
+                    </div>
+                    <div class="mt-2" t-if="state.data.sync_back_active_files.length">
+                        <div class="text-muted small mb-1">
+                            <t t-esc="state.data.sync_back_active_files.length"/> thread(s) syncing now:
+                        </div>
+                        <ul class="list-unstyled small mb-0">
+                            <li t-foreach="state.data.sync_back_active_files" t-as="f" t-key="f.slot">
+                                #<t t-esc="f.slot"/>: <strong t-esc="f.name"/> (<t t-esc="f.size"/>)
+                            </li>
+                        </ul>
                     </div>
                 </div>
                 <div class="d-flex flex-wrap gap-3 text-muted small mt-2">
