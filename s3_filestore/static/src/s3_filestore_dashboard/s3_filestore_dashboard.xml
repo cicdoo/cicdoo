@@ -153,12 +153,13 @@
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
                         <label class="mb-0">Metadata repair status</label>
-                        <span t-attf-class="badge #{state.data.repair_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.repair_state"/>
+                        <span t-attf-class="badge #{['blocked', 'failed'].includes(state.data.repair_state) ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.repair_state"/>
                     </div>
                     <div class="text-muted small">
                         <t t-esc="state.data.repair_checked_count"/> object(s) checked,
                         <t t-esc="state.data.repair_fixed_count"/> rewritten,
-                        <t t-esc="state.data.repair_failed_count"/> failed
+                        <t t-esc="state.data.repair_failed_count"/> failed,
+                        <t t-esc="state.data.repair_skipped_count"/> skipped (missing or too large)
                     </div>
                     <div class="mt-2" t-if="state.data.repair_active_files.length">
                         <div class="text-muted small mb-1">

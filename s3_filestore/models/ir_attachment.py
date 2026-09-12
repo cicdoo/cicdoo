@@ -52,11 +52,30 @@ _PASSTHROUGH_IMAGE_MIMETYPES = ('image/svg+xml', 'image/webp')
 # The generic mimetype core falls back to when it has nothing better; carries no
 # information, so never let it outrank a sniff.
 GENERIC_MIMETYPE = 'application/octet-stream'
+# Codes S3/R2 use for "the object is not there". A dangling s3:// pointer is a
+# filestore integrity problem, not a repair error, and must not poison the run.
+_S3_MISSING_ERROR_CODES = frozenset(('404', 'NoSuchKey', 'NotFound'))
+# guess_mimetype() only fingerprints a header. Enough for the text formats that
+# need a body (SVG needs to reach '/svg'), far short of a whole object.
+S3_SNIFF_BYTES = 64 * 1024
+# Single-part copy_object ceiling; a larger object needs a multipart copy, which
+# is not worth carrying for a metadata-only rewrite.
+S3_MAX_SINGLE_PART_COPY = 5 * 1024 ** 3
+# Content-Types that carry no information, so never let one outrank a sniff.
+_UNINFORMATIVE_MIMETYPES = frozenset((GENERIC_MIMETYPE, 'text/plain'))
 # Keys are the sha1 of their own content, so the bytes at a key can never
 # change. Private attachments are still gated by the presigned signature: a
 # shared cache can only replay a stored response to someone already holding the
 # same signed URL.
 DEFAULT_OBJECT_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+
+
+def _s3_error_code(exc):
+    """The S3/botocore error code for ``exc``, or None if it isn't one."""
+    response = getattr(exc, 'response', None)
+    if not isinstance(response, dict):
+        return None
+    return response.get('Error', {}).get('Code')
 
 
 def _content_disposition(download_name, as_attachment=True):
@@ -699,18 +718,26 @@ class IrAttachment(models.Model):
         return self.env.cr.fetchall()
 
     @api.model
-    def _get_desired_s3_metadata(self, key, declared_mimetype=None):
+    def _get_desired_s3_metadata(self, key, declared_mimetype=None, current_content_type=None):
         content_type = declared_mimetype or self._get_s3_declared_mimetype(key)
+        if not content_type and current_content_type and current_content_type not in _UNINFORMATIVE_MIMETYPES:
+            # Already informative, and strictly cheaper than a sniff.
+            content_type = current_content_type
         if not content_type:
-            # No row carries a usable mimetype, so the bytes are the only
-            # source left. Costs a GET, which is why it is the last resort.
-            content_type = guess_mimetype(self._file_read(S3_MARKER + key)) or GENERIC_MIMETYPE
+            # No row carries a usable mimetype and the stored Content-Type (if
+            # any) is uninformative, so the bytes are the only source left.
+            # Bounded to a header-sized read, not the whole object.
+            content_type = guess_mimetype(
+                self._file_read(S3_MARKER + key, size=S3_SNIFF_BYTES)) or GENERIC_MIMETYPE
         # The key's last segment is the sha1 the object is addressed by.
         return self._get_s3_object_metadata(content_type, key.rsplit('/', 1)[-1])
 
     @api.model
     def _repair_s3_object_metadata(self, key, declared_mimetype=None):
-        """Rewrite the object's metadata if it drifted. Returns whether it did.
+        """Rewrite the object's metadata if it drifted.
+
+        Returns ``'fixed'``, ``'unchanged'`` or ``'skipped'`` (object too
+        large to copy in a single part).
 
         Uses copy_object with MetadataDirective=REPLACE, a server-side rewrite
         of the metadata only: the bytes are never downloaded or re-uploaded.
@@ -718,13 +745,31 @@ class IrAttachment(models.Model):
         bucket = self._get_s3_bucket()
         client = bucket.meta.client
         head = client.head_object(Bucket=bucket.name, Key=key)
-        desired = self._get_desired_s3_metadata(key, declared_mimetype)
+        if head.get('ContentLength', 0) > S3_MAX_SINGLE_PART_COPY:
+            _logger.info(
+                "S3 metadata repair: key %s is too large (%s bytes) for a single-part "
+                "copy, skipping", key, head.get('ContentLength'))
+            return 'skipped'
+
+        desired = self._get_desired_s3_metadata(key, declared_mimetype, head.get('ContentType'))
+        # MetadataDirective=REPLACE replaces every system header, not just the
+        # ones this module models. Anything else set on the object has to be
+        # carried through the copy, and folded into the comparison too, or the
+        # check can never see the drift the copy would otherwise cause.
+        carried = {
+            header: head[header] for header in (
+                'ContentDisposition', 'ContentEncoding', 'ContentLanguage',
+                'Expires', 'WebsiteRedirectLocation')
+            if head.get(header)
+        }
+        desired = {**desired, **carried}
 
         current = {'ContentType': head.get('ContentType'), 'Metadata': head.get('Metadata') or {}}
         if head.get('CacheControl'):
             current['CacheControl'] = head['CacheControl']
+        current.update(carried)
         if current == desired:
-            return False
+            return 'unchanged'
 
         client.copy_object(
             Bucket=bucket.name,
@@ -733,27 +778,41 @@ class IrAttachment(models.Model):
             MetadataDirective='REPLACE',
             **desired,
         )
-        return True
+        return 'fixed'
 
     @api.model
     def _repair_keys(self, env, batch, mimetypes_by_key, slot=None):
         """Repair one batch of ``(from_id, store_fname)`` rows using env's cursor.
 
-        Returns ``(fixed, failures)``.
+        Returns ``(fixed, skipped, failures)``.
         """
         fixed = 0
+        skipped = 0
         failures = []
         for from_id, store_fname in batch:
             key = store_fname[len(S3_MARKER):]
             if slot is not None:
                 env['ir.attachment']._report_repair_progress(slot, from_id, key)
             try:
-                fixed += bool(env['ir.attachment']._repair_s3_object_metadata(
-                    key, mimetypes_by_key.get(key)))
+                result = env['ir.attachment']._repair_s3_object_metadata(
+                    key, mimetypes_by_key.get(key))
+            except ClientError as e:
+                if _s3_error_code(e) in _S3_MISSING_ERROR_CODES:
+                    _logger.info("S3 metadata repair: object gone for key %s", key)
+                    skipped += 1
+                    continue
+                _logger.exception("Failed to repair metadata for s3 key %s", key)
+                failures.append((from_id, repr(sys.exc_info()[1])))
+                continue
             except Exception:
                 _logger.exception("Failed to repair metadata for s3 key %s", key)
                 failures.append((from_id, repr(sys.exc_info()[1])))
-        return fixed, failures
+                continue
+            if result == 'fixed':
+                fixed += 1
+            elif result == 'skipped':
+                skipped += 1
+        return fixed, skipped, failures
 
     @api.model
     def _repair_chunk_worker(self, dbname, uid, context, batch, mimetypes_by_key, slot):
@@ -802,52 +861,77 @@ class IrAttachment(models.Model):
         concurrency = self._get_sync_concurrency()
         last_id = int(icp.get_param('s3_filestore.repair_last_id', '0') or '0')
 
-        while True:
-            batch = self._get_repair_batch(last_id, batch_size)
-            if not batch:
-                icp.set_param('s3_filestore.repair_state', 'done')
-                icp.set_param('s3_filestore.repair_finished_at', fields.Datetime.now())
-                # Next run starts over: a repeat pass is the point of the action.
-                icp.set_param('s3_filestore.repair_last_id', '0')
-                self._clear_sync_progress_slots('s3_filestore.repair')
-                break
+        try:
+            while True:
+                batch = self._get_repair_batch(last_id, batch_size)
+                if not batch:
+                    icp.set_param('s3_filestore.repair_state', 'done')
+                    icp.set_param('s3_filestore.repair_finished_at', fields.Datetime.now())
+                    # Next run starts over: a repeat pass is the point of the action.
+                    icp.set_param('s3_filestore.repair_last_id', '0')
+                    self._clear_sync_progress_slots('s3_filestore.repair')
+                    break
 
-            keys = [fname[len(S3_MARKER):] for _from_id, fname in batch]
-            mimetypes_by_key = self._get_s3_declared_mimetypes(keys)
+                keys = [fname[len(S3_MARKER):] for _from_id, fname in batch]
+                mimetypes_by_key = self._get_s3_declared_mimetypes(keys)
 
-            if concurrency <= 1:
-                results = [self._repair_keys(self.env, batch, mimetypes_by_key, slot=0)]
-            else:
-                chunks_by_slot = [(i, batch[i::concurrency]) for i in range(concurrency)]
-                chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
-                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
-                with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
-                    results = list(executor.map(
-                        lambda item: self._repair_chunk_worker(
-                            dbname, uid, context, item[1], mimetypes_by_key, item[0]),
-                        chunks_by_slot))
+                if concurrency <= 1:
+                    results = [self._repair_keys(self.env, batch, mimetypes_by_key, slot=0)]
+                else:
+                    chunks_by_slot = [(i, batch[i::concurrency]) for i in range(concurrency)]
+                    chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
+                    dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+                    with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
+                        futures = [
+                            (executor.submit(
+                                self._repair_chunk_worker,
+                                dbname, uid, context, chunk, mimetypes_by_key, slot), slot, chunk)
+                            for slot, chunk in chunks_by_slot
+                        ]
+                    # The with block's implicit shutdown(wait=True) already
+                    # resolved every future, so .exception() below never blocks.
+                    results = []
+                    for future, slot, chunk in futures:
+                        exc = future.exception()
+                        if exc is None:
+                            results.append(future.result())
+                        else:
+                            _logger.exception(
+                                "S3 metadata repair worker %s failed", slot, exc_info=exc)
+                            results.append(
+                                (0, 0, [(from_id, repr(exc)) for from_id, _fname in chunk]))
 
-            fixed = sum(chunk_fixed for chunk_fixed, _f in results)
-            failures = [f for _c, chunk_failures in results for f in chunk_failures]
-            self._register_sync_failures(
-                icp, failures, 's3_filestore.repair_failed_count', 's3_filestore.repair_last_error')
-            icp.set_param(
-                's3_filestore.repair_checked_count',
-                str(int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0') + len(batch)))
-            icp.set_param(
-                's3_filestore.repair_fixed_count',
-                str(int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0') + fixed))
-            last_id = max(from_id for from_id, _fname in batch)
-            icp.set_param('s3_filestore.repair_last_id', str(last_id))
-            self.env.cr.commit()
-
-            if time.time() - start > time_budget or (
-                cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
-            ):
-                self._clear_sync_progress_slots('s3_filestore.repair')
+                fixed = sum(chunk_fixed for chunk_fixed, _s, _f in results)
+                skipped = sum(chunk_skipped for _c, chunk_skipped, _f in results)
+                failures = [f for _c, _s, chunk_failures in results for f in chunk_failures]
+                self._register_sync_failures(
+                    icp, failures, 's3_filestore.repair_failed_count', 's3_filestore.repair_last_error')
+                icp.set_param(
+                    's3_filestore.repair_checked_count',
+                    str(int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0') + len(batch)))
+                icp.set_param(
+                    's3_filestore.repair_fixed_count',
+                    str(int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0') + fixed))
+                icp.set_param(
+                    's3_filestore.repair_skipped_count',
+                    str(int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0') + skipped))
+                last_id = max(from_id for from_id, _fname in batch)
+                icp.set_param('s3_filestore.repair_last_id', str(last_id))
                 self.env.cr.commit()
-                self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
-                return
+
+                if time.time() - start > time_budget or (
+                    cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+                ):
+                    self._clear_sync_progress_slots('s3_filestore.repair')
+                    self.env.cr.commit()
+                    self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+                    return
+        except Exception as e:
+            icp.set_param('s3_filestore.repair_state', 'failed')
+            icp.set_param('s3_filestore.repair_last_error', repr(e))
+            self._clear_sync_progress_slots('s3_filestore.repair')
+            self.env.cr.commit()
+            raise
 
     @api.model
     def trigger_s3_metadata_repair(self):
@@ -868,6 +952,7 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.repair_last_error', '')
         icp.set_param('s3_filestore.repair_checked_count', '0')
         icp.set_param('s3_filestore.repair_fixed_count', '0')
+        icp.set_param('s3_filestore.repair_skipped_count', '0')
         icp.set_param('s3_filestore.repair_last_id', '0')
         self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
         return {'already_running': False}
@@ -951,6 +1036,7 @@ class IrAttachment(models.Model):
             'repair_last_error': icp.get_param('s3_filestore.repair_last_error', ''),
             'repair_checked_count': int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0'),
             'repair_fixed_count': int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0'),
+            'repair_skipped_count': int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0'),
             'repair_active_files': self._get_active_sync_files('s3_filestore.repair'),
         }
 

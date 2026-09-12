@@ -20,7 +20,9 @@ from odoo.tools import config, human_size
 
 from odoo.addons.s3_filestore.models.ir_attachment import (
     DEFAULT_PUBLIC_REDIRECT_MAX_AGE,
+    S3_MAX_SINGLE_PART_COPY,
     S3_PRESIGNED_MAX_AGE,
+    S3_SNIFF_BYTES,
 )
 
 WEBP_BYTES = b'RIFF' + b'\x00\x00\x00\x00' + b'WEBPVP8 ' + b'\x00' * 16
@@ -1571,8 +1573,9 @@ class TestS3Filestore(TransactionCase):
             def __exit__(self, *exc_info):
                 return False
 
-            def map(self, fn, iterable):
-                return [fn(x) for x in iterable]
+            def submit(self, fn, *args):
+                value = fn(*args)
+                return SimpleNamespace(result=lambda: value, exception=lambda: None)
 
         Attachment = type(self.env['ir.attachment'])
         calls = []
@@ -1591,6 +1594,188 @@ class TestS3Filestore(TransactionCase):
         dispatched = [fname[len('s3://'):] for _slot, fnames in calls for fname in fnames]
         for key in keys:
             self.assertIn(key, dispatched)
+
+    def test_repair_counts_a_missing_object_as_skipped_not_failed(self):
+        # _get_repair_batch is pinned to this attachment alone: the repair
+        # walks every S3-backed row in the database, and this instance's real
+        # ir_attachment table already holds keys the fake bucket knows
+        # nothing about, which would otherwise also count as "gone" here.
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('a.css', b'.a{}', 'text/css')
+        key = attach.store_fname[len('s3://'):]
+        bucket.Object(key).delete()
+
+        Attachment = type(self.env['ir.attachment'])
+        batch = [(attach.id, attach.store_fname)]
+        with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]):
+            self._run_repair()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '0')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'done')
+
+    def test_repair_skips_an_object_too_large_to_copy(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('big.bin', b'data', 'application/pdf')
+        key = attach.store_fname[len('s3://'):]
+        original_head_object = bucket.meta.client.head_object.side_effect
+
+        def fake_head_object(Bucket, Key):
+            head = original_head_object(Bucket, Key)
+            if Key == key:
+                head['ContentLength'] = S3_MAX_SINGLE_PART_COPY + 1
+            return head
+
+        bucket.meta.client.head_object.side_effect = fake_head_object
+
+        Attachment = type(self.env['ir.attachment'])
+        batch = [(attach.id, attach.store_fname)]
+        with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]):
+            self._run_repair()
+
+        bucket.meta.client.copy_object.assert_not_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '0')
+
+    def test_repair_preserves_unmodelled_system_headers(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('a.css', b'.a{}', 'text/css')
+        key = attach.store_fname[len('s3://'):]
+        self._corrupt_object_metadata(
+            bucket, key,
+            ContentEncoding='gzip', ContentDisposition='attachment; filename="a.css"')
+
+        Attachment = type(self.env['ir.attachment'])
+        batch = [(attach.id, attach.store_fname)]
+        with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]):
+            self._run_repair()
+
+        self.assertEqual(bucket.object_metadata[key]['ContentEncoding'], 'gzip')
+        self.assertEqual(
+            bucket.object_metadata[key]['ContentDisposition'], 'attachment; filename="a.css"')
+
+        # Idempotent: a second pass over the now-converged object is a no-op.
+        bucket.meta.client.copy_object.reset_mock()
+        with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]):
+            self._run_repair()
+        bucket.meta.client.copy_object.assert_not_called()
+
+    def test_repair_sniffs_at_most_the_header_bytes(self):
+        bucket, store = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        key = fname[len('s3://'):]
+        self._corrupt_object_metadata(bucket, key)
+
+        read_calls = []
+
+        def spy_object(k):
+            obj = MagicMock()
+
+            def get():
+                def read(size=None):
+                    read_calls.append(size)
+                    return store[k][:size] if size is not None else store[k]
+                return {'Body': MagicMock(read=read)}
+            obj.get.side_effect = get
+            return obj
+
+        bucket.Object.side_effect = spy_object
+
+        Attachment._get_desired_s3_metadata(key, current_content_type='text/plain')
+
+        self.assertEqual(read_calls, [S3_SNIFF_BYTES])
+
+    def test_repair_trusts_an_informative_stored_content_type(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        key = fname[len('s3://'):]
+
+        bucket.Object.reset_mock()
+        desired = Attachment._get_desired_s3_metadata(key, current_content_type='image/svg+xml')
+
+        bucket.Object.assert_not_called()
+        self.assertEqual(desired['ContentType'], 'image/svg+xml')
+
+    def test_repair_keeps_sibling_chunks_when_a_worker_raises(self):
+        # _get_repair_batch is pinned to just these two rows for the same
+        # reason as test_repair_counts_a_missing_object_as_skipped_not_failed:
+        # this instance's real ir_attachment table already has S3 keys of its
+        # own, and letting the cron walk them too would make both the chunk
+        # split and the failure count depend on production data.
+        bucket, _ = self._patch_bucket()
+        ok_attach = self._s3_attachment('ok.css', b'.ok{}', 'text/css')
+        bad_attach = self._s3_attachment('bad.css', b'.bad{}', 'text/css')
+        ok_key = ok_attach.store_fname[len('s3://'):]
+        bad_key = bad_attach.store_fname[len('s3://'):]
+        for key in (ok_key, bad_key):
+            self._corrupt_object_metadata(bucket, key)
+        self.icp.set_param('s3_filestore.sync_concurrency', '2')
+
+        Attachment = type(self.env['ir.attachment'])
+        batch = [(ok_attach.id, ok_attach.store_fname), (bad_attach.id, bad_attach.store_fname)]
+
+        def fake_worker(model_self, dbname, uid, context, chunk, mimetypes_by_key, slot):
+            keys_in_chunk = [fname[len('s3://'):] for _id, fname in chunk]
+            if bad_key in keys_in_chunk:
+                raise RuntimeError("boom")
+            return self.env['ir.attachment']._repair_keys(
+                self.env, chunk, mimetypes_by_key, slot=slot)
+
+        class FakeExecutor:
+            """Runs each submitted chunk eagerly in the calling thread, like
+            test_repair_dispatches_chunks_by_concurrency's, but surfaces a
+            worker's exception through exception() instead of letting it
+            propagate -- mirroring how a real Future behaves."""
+
+            def __init__(self, max_workers=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def submit(self, fn, *args):
+                try:
+                    value = fn(*args)
+                except Exception as e:
+                    captured = e
+                    return SimpleNamespace(exception=lambda: captured, result=lambda: None)
+                return SimpleNamespace(exception=lambda: None, result=lambda: value)
+
+        with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]), \
+                patch.object(Attachment, '_repair_chunk_worker', autospec=True, side_effect=fake_worker), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_repair_s3_metadata()
+
+        self.assertEqual(bucket.content_types[ok_key], 'text/css')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '1')
+        self.assertIn('boom', self.icp.get_param('s3_filestore.repair_last_error'))
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'done')
+
+    def test_repair_state_is_failed_when_the_loop_crashes(self):
+        # Odoo's own assertRaises wraps the call in a savepoint and rolls it
+        # back on the expected exception (see TransactionCase._assertRaises),
+        # which would silently undo the very repair_state write this test
+        # means to check. A plain try/except avoids that savepoint.
+        self._patch_bucket()
+        self._s3_attachment('a.css', b'.a{}', 'text/css')
+        Attachment = type(self.env['ir.attachment'])
+        with patch.object(Attachment, '_get_repair_batch', side_effect=RuntimeError("db exploded")), \
+                patch.object(Attachment, '_clear_sync_progress_slots') as mock_clear:
+            try:
+                self._run_repair()
+                self.fail("expected the crashed repair loop to propagate its exception")
+            except RuntimeError as e:
+                self.assertEqual(str(e), "db exploded")
+
+        mock_clear.assert_called_once_with('s3_filestore.repair')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'failed')
+        self.assertIn('db exploded', self.icp.get_param('s3_filestore.repair_last_error'))
 
     def test_repair_blocked_when_neutralized(self):
         self._patch_bucket()
