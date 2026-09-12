@@ -1312,16 +1312,25 @@ class IrAttachment(models.Model):
         # inline one.
         presign = lambda **params: self._get_s3_presigned_url(key, **params)
 
+        # Core never sets ir.attachment.public for binary-field attachments like
+        # website.logo/favicon: access for them is granted through the owning
+        # record's own ACL (ir.binary._record_to_stream() only reaches here once
+        # that check already passed), not through this flag. Without this they
+        # fall back to short-lived presigned URLs a CDN can't cache, even though
+        # every visitor is served the same bytes.
+        is_public = self.public or (
+            self.res_model == 'website' and self.res_field in ('logo', 'favicon'))
+
         stream = S3RedirectStream(
             mimetype=self.mimetype,
             download_name=self.name,
             etag=self.checksum,
-            public=self.public,
+            public=is_public,
         )
         stream.type = 'url'
         stream.presign = presign
 
-        if self.public:
+        if is_public:
             public_url = self._get_s3_public_url(key)
             if public_url:
                 stream.max_age = self._get_s3_redirect_max_age()

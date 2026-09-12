@@ -762,6 +762,46 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(stream.max_age_cap, S3_PRESIGNED_MAX_AGE)
         bucket.meta.client.generate_presigned_url.assert_called_once()
 
+    def test_to_http_stream_website_logo_uses_configured_public_url_without_public_flag(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'logo.png', 'raw': b'fake png', 'mimetype': 'image/png',
+            'res_model': 'website', 'res_field': 'logo', 'res_id': 1, 'public': False,
+        })
+        key = attach.store_fname[len('s3://'):]
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_to_http_stream_website_favicon_uses_configured_public_url_without_public_flag(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'favicon.ico', 'raw': b'fake ico', 'mimetype': 'image/x-icon',
+            'res_model': 'website', 'res_field': 'favicon', 'res_id': 1, 'public': False,
+        })
+        key = attach.store_fname[len('s3://'):]
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_to_http_stream_website_other_field_still_presigned_without_public_flag(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'other.png', 'raw': b'fake png', 'mimetype': 'image/png',
+            'res_model': 'website', 'res_field': 'some_other_field', 'res_id': 1, 'public': False,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
     def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
         bucket, _ = self._patch_bucket()
         bucket.meta.client.get_bucket_cors.return_value = {
