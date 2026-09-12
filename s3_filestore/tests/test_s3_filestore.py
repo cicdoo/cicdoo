@@ -24,10 +24,14 @@ class TestS3Filestore(TransactionCase):
 
     def _patch_bucket(self):
         store = {}
+        content_types = {}
 
         def fake_object(key):
             obj = MagicMock()
-            obj.put.side_effect = lambda Body: store.__setitem__(key, Body)
+            obj.put.side_effect = lambda Body, ContentType=None: (
+                store.__setitem__(key, Body),
+                content_types.__setitem__(key, ContentType),
+            )
             obj.get.side_effect = lambda: {
                 'Body': MagicMock(read=lambda size=None: store[key][:size] if size is not None else store[key]),
             }
@@ -37,6 +41,7 @@ class TestS3Filestore(TransactionCase):
         bucket = MagicMock()
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
+        bucket.content_types = content_types
 
         patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
         patcher.start()
@@ -68,6 +73,30 @@ class TestS3Filestore(TransactionCase):
         Attachment = self.env['ir.attachment']
         fname = Attachment._file_write(b'hello world', 'deadbeef')
         self.assertEqual(Attachment._file_read(fname, size=5), b'hello')
+
+    def test_file_write_sets_content_type_for_svg(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(
+            b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>', 'deadbeef')
+        key = fname[len('s3://'):]
+        self.assertEqual(bucket.content_types[key], 'image/svg+xml')
+
+    def test_file_write_sets_content_type_for_png(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        png_bytes = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+        fname = Attachment._file_write(png_bytes, 'deadbeef')
+        key = fname[len('s3://'):]
+        self.assertEqual(bucket.content_types[key], 'image/png')
+
+    def test_file_write_sets_content_type_for_webp(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        webp_bytes = b'RIFF' + b'\x00\x00\x00\x00' + b'WEBPVP8 ' + b'\x00' * 16
+        fname = Attachment._file_write(webp_bytes, 'deadbeef')
+        key = fname[len('s3://'):]
+        self.assertEqual(bucket.content_types[key], 'image/webp')
 
     def test_file_read_raises_on_client_error(self):
         bucket, _ = self._patch_bucket()
@@ -208,6 +237,48 @@ class TestS3Filestore(TransactionCase):
         stream = bundle._to_http_stream()
         self.assertEqual(stream.type, 'data')
         self.assertIn(b"url('/web/static/lib/x/y.woff')", stream.data)
+
+    def test_to_http_stream_js_asset_bundle_is_not_redirected(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        bundle = Attachment.create({
+            'name': 'web.assets_web.min.js',
+            'raw': b"console.log('/web/static/lib/x.js')",
+            'mimetype': 'application/javascript',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = bundle._to_http_stream()
+        self.assertEqual(stream.type, 'data')
+
+    def test_to_http_stream_website_svg_is_not_streamed_through_worker(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'logo.svg',
+            'raw': b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
+            'mimetype': 'image/svg+xml',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+
+    def test_to_http_stream_website_png_is_not_streamed_through_worker(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'logo.png',
+            'raw': b'fake png',
+            'mimetype': 'image/png',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
 
     def test_to_http_stream_regular_attachment_is_redirected(self):
         self._patch_bucket()

@@ -13,6 +13,7 @@ from odoo.fields import Domain
 from odoo.http import STATIC_CACHE_LONG, Stream
 from odoo.sql_db import db_connect
 from odoo.tools import config, human_size
+from odoo.tools.mimetypes import guess_mimetype
 
 _logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ except ImportError:
 
 S3_MARKER = 's3://'
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
+_ASSET_BUNDLE_MIMETYPES = ('text/css', 'application/javascript')
 
 
 class IrAttachment(models.Model):
@@ -664,7 +666,12 @@ class IrAttachment(models.Model):
         assert isinstance(self, IrAttachment)
         key = self._get_s3_key(checksum)
         bucket = self._get_s3_bucket()
-        bucket.Object(key).put(Body=bin_value)
+        # Sniffed from the actual bytes being written, not self.mimetype:
+        # this method is @api.model and can be called with self bound to a
+        # multi-record recordset sharing one checksum, so self.mimetype
+        # would risk an ensure_one() failure. R2/S3 objects with no
+        # Content-Type can't be sniffed back for text formats like SVG.
+        bucket.Object(key).put(Body=bin_value, ContentType=guess_mimetype(bin_value))
         return S3_MARKER + key
 
     @api.model
@@ -715,13 +722,19 @@ class IrAttachment(models.Model):
         assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
 
-        if self.res_model == 'ir.ui.view' and not self.res_id:
+        if (
+            self.res_model == 'ir.ui.view' and not self.res_id
+            and self.mimetype in _ASSET_BUNDLE_MIMETYPES
+        ):
             # Compiled asset bundles (web.assets_*.min.css/js) contain
             # root-relative url() references (fonts, images) that must
             # resolve against this server's origin. Redirecting to a
-            # presigned S3 URL changes the effective base origin and
+            # presigned/CDN S3 URL changes the effective base origin and
             # breaks those references (e.g. odoo_ui_icons fonts 400 on R2).
-            # Stream the bytes through Odoo instead of redirecting.
+            # Stream the bytes through Odoo instead of redirecting. Website
+            # editor images share the same res_model/res_id shape but are
+            # not bundles, so they're excluded by mimetype and take the
+            # public-URL/presigned branches below instead.
             try:
                 bin_data = self._file_read(self.store_fname)
             except ClientError:
