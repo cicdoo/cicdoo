@@ -5,8 +5,10 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import psycopg2
 import werkzeug.utils
 from botocore.exceptions import ClientError
+from lxml import html as lxml_html
 from werkzeug.test import EnvironBuilder
 from PIL import Image
 from werkzeug.exceptions import NotFound
@@ -14,6 +16,7 @@ from werkzeug.exceptions import NotFound
 import odoo.http
 from odoo import fields
 from odoo.exceptions import AccessError, UserError
+from odoo.fields import Domain
 from odoo.http import STATIC_CACHE_LONG, Response
 from odoo.tests.common import TransactionCase
 from odoo.tools import config, human_size
@@ -27,6 +30,51 @@ from odoo.addons.s3_filestore.models.ir_attachment import (
 
 WEBP_BYTES = b'RIFF' + b'\x00\x00\x00\x00' + b'WEBPVP8 ' + b'\x00' * 16
 SVG_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+
+
+class _SettledFuture:
+    """Future whose work already ran, during submit()."""
+
+    def __init__(self, fn, args, kwargs):
+        self._exc = None
+        self._value = None
+        try:
+            self._value = fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - mirrors Future semantics
+            self._exc = exc
+
+    def exception(self):
+        return self._exc
+
+    def result(self):
+        if self._exc is not None:
+            raise self._exc
+        return self._value
+
+
+class _SequentialExecutor:
+    """ThreadPoolExecutor stand-in that runs work in the calling thread.
+
+    The fake workers in these tests reuse the test's own savepoint-backed
+    cursor, which real threads must not share. Implements both map() and
+    submit()/exception()/result(), since the sync and repair dispatchers use
+    the latter.
+    """
+
+    def __init__(self, max_workers=None):
+        self.max_workers = max_workers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def map(self, fn, iterable):
+        return [fn(x) for x in iterable]
+
+    def submit(self, fn, *args, **kwargs):
+        return _SettledFuture(fn, args, kwargs)
 
 
 class TestS3Filestore(TransactionCase):
@@ -94,10 +142,26 @@ class TestS3Filestore(TransactionCase):
         self.addCleanup(patcher.stop)
         return bucket, store
 
-    def test_get_storage_domain_s3(self):
-        domain = self.env['ir.attachment']._get_storage_domain()
-        self.assertIn(('db_datas', '!=', False), domain)
-        self.assertIn(('file_size', '>', 0), domain)
+    def test_get_pending_s3_domain_ignores_a_stale_file_size(self):
+        """The guard must test the payload, not a cached integer describing it.
+
+        This is the exact production shape: an empty bytea with a non-zero
+        file_size left over from when the row did hold content. The old
+        ('db_datas', '!=', False) + ('file_size', '>', 0) pair matched it (an
+        empty bytea is not NULL, and file_size disagrees with the payload), so
+        the row was rewritten to nothing and selected again forever.
+        """
+        attach = self._create_local_attachment('stale', b'')
+        self.env.cr.execute(
+            "UPDATE ir_attachment SET db_datas = ''::bytea, file_size = 9168 WHERE id = %s",
+            [attach.id])
+        attach.invalidate_recordset()
+        self.assertEqual(attach.file_size, 9168)
+
+        Attachment = self.env['ir.attachment']
+        found = Attachment.search(
+            Domain.AND([Attachment._get_pending_s3_domain(), [('id', '=', attach.id)]]))
+        self.assertFalse(found)
 
     def test_get_pending_s3_domain_excludes_zero_byte_payloads(self):
         attach = self._create_local_attachment('empty', b'')
@@ -379,27 +443,34 @@ class TestS3Filestore(TransactionCase):
         self.assertTrue(IrBinary._s3_resize_requested(0, 200, False, 0))
         self.assertTrue(IrBinary._s3_resize_requested(0, 0, 'center', 0))
 
-    def test_image_stream_svg_is_not_downloaded_for_resize(self):
+    def test_image_stream_svg_is_served_from_this_origin(self):
+        """SVG must come back as bytes, not a redirect.
+
+        ImageProcess no-ops on SVG, so the pixels are identical either way and
+        the S3 GET looks like pure waste -- which is why these two mimetypes
+        used to be exempted. But a redirect means /web/image never answers with
+        SVG bytes from this origin, and the website editor identifies an image
+        by the path of its URL. Off-origin it re-downloads through Pillow,
+        which cannot read SVG, and the failed read is persisted as an empty
+        field that core then serves as placeholder.png.
+        """
         self._patch_bucket()
         attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='a.svg')
-        with patch.object(
-            type(self.env['ir.attachment']), '_file_read', autospec=True
-        ) as file_read:
+        with self._mock_request():
             stream = self.env['ir.binary']._get_image_stream_from(
                 attach, 'raw', width=200, height=200)
-            file_read.assert_not_called()
-        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(stream.data, SVG_BYTES)
 
-    def test_image_stream_webp_is_not_downloaded_for_resize(self):
+    def test_image_stream_webp_is_served_from_this_origin(self):
+        """See test_image_stream_svg_is_served_from_this_origin."""
         self._patch_bucket()
         attach = self._public_image(raw=WEBP_BYTES, mimetype='image/webp', name='a.webp')
-        with patch.object(
-            type(self.env['ir.attachment']), '_file_read', autospec=True
-        ) as file_read:
+        with self._mock_request():
             stream = self.env['ir.binary']._get_image_stream_from(
                 attach, 'raw', width=200, height=200)
-            file_read.assert_not_called()
-        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(stream.data, WEBP_BYTES)
 
     def test_image_stream_resize_of_private_attachment_streams_bytes(self):
         bucket, _ = self._patch_bucket()
@@ -431,11 +502,13 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(stream.size, len(attach.raw))
         self.assertEqual(stream.etag, attach.checksum)
 
-    def test_to_http_stream_force_local_ignored_for_svg(self):
+    def test_to_http_stream_force_local_honoured_for_svg(self):
+        """s3_filestore_force_local must win for SVG too, not be overridden."""
         self._patch_bucket()
         attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='a.svg')
         stream = attach.with_context(s3_filestore_force_local=True)._to_http_stream()
-        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(stream.data, SVG_BYTES)
 
     def test_image_stream_resize_raises_not_found_when_object_missing(self):
         bucket, _ = self._patch_bucket()
@@ -802,6 +875,70 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(stream.type, 'url')
         bucket.meta.client.generate_presigned_url.assert_called_once()
 
+    def _cdn_url_for(self, attach):
+        return self.env['ir.attachment']._get_s3_public_url(
+            attach.store_fname[len('s3://'):])
+
+    def test_find_by_s3_public_url_resolves_a_cdn_url(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='logo.svg')
+
+        found = self.env['ir.attachment']._find_by_s3_public_url(self._cdn_url_for(attach))
+        self.assertEqual(found, attach)
+
+    def test_find_by_s3_public_url_ignores_foreign_and_malformed_urls(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='logo.svg')
+        key = attach.store_fname[len('s3://'):]
+        Attachment = self.env['ir.attachment']
+
+        # Another host serving the same path must not resolve.
+        self.assertFalse(Attachment._find_by_s3_public_url('https://evil.example.com/' + key))
+        # Our host, but not a content-addressed key.
+        self.assertFalse(Attachment._find_by_s3_public_url('https://cdn.example.com/etc/passwd'))
+        self.assertFalse(Attachment._find_by_s3_public_url(''))
+
+    def test_load_remote_url_resolves_cdn_url_instead_of_downloading(self):
+        """The fix for the placeholder corruption.
+
+        An editor save whose <img src> is a CDN URL used to fall through to
+        load_remote_url(), which re-downloads and pipes the bytes through
+        Pillow. Pillow cannot read SVG, so the save wrote nothing and core then
+        served -- and the editor then persisted -- placeholder.png.
+        """
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='logo.svg')
+
+        with patch('odoo.addons.html_editor.models.ir_qweb_fields.requests.get') as remote_get:
+            value = self.env['ir.qweb.field.image'].load_remote_url(self._cdn_url_for(attach))
+            remote_get.assert_not_called()
+
+        self.assertEqual(base64.b64decode(value), SVG_BYTES)
+
+    def test_load_remote_url_still_downloads_an_unrelated_url(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        with patch.object(
+            type(self.env['ir.qweb.field.image']).__mro__[1], 'load_remote_url',
+            return_value=b'delegated',
+        ) as parent:
+            value = self.env['ir.qweb.field.image'].load_remote_url(
+                'https://images.example.org/cat.png')
+        parent.assert_called_once()
+        self.assertEqual(value, b'delegated')
+
+    def test_from_html_refuses_to_persist_the_placeholder(self):
+        """Reading back a placeholder means the real image failed to load."""
+        element = lxml_html.fromstring(
+            '<div><img src="/web/static/img/placeholder.png"/></div>')
+        View = self.env['ir.ui.view']
+        value = self.env['ir.qweb.field.image'].from_html(
+            View, View._fields['arch_db'], element)
+        self.assertIsNone(value)
+
     def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
         bucket, _ = self._patch_bucket()
         bucket.meta.client.get_bucket_cors.return_value = {
@@ -824,8 +961,26 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(rule['AllowedOrigins'], ['https://example.com'])  # preserved, not clobbered
         self.assertEqual(
             set(rule['ExposeHeaders']),
-            {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'},
+            {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'Content-Type'},
         )
+        # An existing rule has to be widened, not left alone: a bucket set up by
+        # an older version of this module already has a GET-only rule, and the
+        # editor's mimetype detection issues HEAD.
+        self.assertIn('HEAD', rule['AllowedMethods'])
+        self.assertEqual(set(rule['AllowedMethods']), {'GET', 'HEAD', 'POST', 'PUT', 'DELETE'})
+
+    def test_ensure_s3_cors_allows_head_for_editor_mimetype_detection(self):
+        bucket, _ = self._patch_bucket()
+        bucket.meta.client.get_bucket_cors.side_effect = ClientError(
+            {'Error': {'Code': 'NoSuchCORSConfiguration'}}, 'GetBucketCors')
+        self.icp.set_param('s3_filestore.cors_allowed_origins', 'https://my-odoo.example.com')
+
+        self.env['ir.attachment']._ensure_s3_cors()
+
+        rule = bucket.meta.client.put_bucket_cors.call_args.kwargs[
+            'CORSConfiguration']['CORSRules'][0]
+        self.assertEqual(set(rule['AllowedMethods']), {'GET', 'HEAD'})
+        self.assertIn('Content-Type', rule['ExposeHeaders'])
 
     def test_ensure_s3_cors_creates_rule_when_none_exists(self):
         bucket, _ = self._patch_bucket()
@@ -922,19 +1077,6 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('ir_attachment.location', 'file')
         self.icp.set_param('s3_filestore.sync_concurrency', '3')
 
-        class FakeExecutor:
-            def __init__(self, max_workers=None):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def map(self, fn, iterable):
-                return [fn(x) for x in iterable]
-
         Attachment = type(self.env['ir.attachment'])
         # Scope the pending domain to these attachments only: unscoped, it also
         # matches every attachment already on S3 in this database.
@@ -949,7 +1091,7 @@ class TestS3Filestore(TransactionCase):
 
         with patch.object(Attachment, '_sync_chunk_from_s3_worker', autospec=True, side_effect=fake_worker), \
                 patch.object(Attachment, '_get_pending_local_domain', return_value=domain), \
-                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', _SequentialExecutor), \
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_from_s3()
 
@@ -1067,10 +1209,13 @@ class TestS3Filestore(TransactionCase):
             return original_write(records, vals)
 
         with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
-            failures = self.env['ir.attachment']._sync_ids_to_s3(self.env, [att_bad.id, att_good.id])
+            failures, skipped = self.env['ir.attachment']._sync_ids_to_s3(
+                self.env, [att_bad.id, att_good.id])
 
         self.assertEqual([f[0] for f in failures], [att_bad.id])
         self.assertIn('boom', failures[0][1])
+        # A write that raised is retryable, not a row to stop selecting.
+        self.assertEqual(skipped, [])
         att_good.invalidate_recordset()
         self.assertTrue(att_good.store_fname.startswith('s3://'))
 
@@ -1089,10 +1234,12 @@ class TestS3Filestore(TransactionCase):
             return original_write(records, vals)
 
         with patch.object(Attachment, 'write', autospec=True, side_effect=fake_write):
-            failures = self.env['ir.attachment']._sync_ids_from_s3(self.env, [att_bad.id, att_good.id])
+            failures, skipped = self.env['ir.attachment']._sync_ids_from_s3(
+                self.env, [att_bad.id, att_good.id])
 
         self.assertEqual([f[0] for f in failures], [att_bad.id])
         self.assertIn('boom', failures[0][1])
+        self.assertEqual(skipped, [])
         att_good.invalidate_recordset()
         self.assertFalse(att_good.store_fname.startswith('s3://'))
 
@@ -1106,11 +1253,107 @@ class TestS3Filestore(TransactionCase):
         bucket.Object.return_value.get.side_effect = ClientError(
             {'Error': {'Code': 'InternalError'}}, 'GetObject')
 
-        failures = self.env['ir.attachment']._sync_ids_from_s3(self.env, [attach.id])
+        failures, _skipped = self.env['ir.attachment']._sync_ids_from_s3(self.env, [attach.id])
 
         self.assertEqual([f[0] for f in failures], [attach.id])
         attach.invalidate_recordset()
         self.assertEqual(attach.store_fname, original_store_fname)
+
+    def test_sync_ids_to_s3_never_writes_empty_over_a_row_claiming_content(self):
+        """A dangling pointer must stay diagnosable, not become an empty row.
+
+        Core's _file_read() returns b'' for a file that is not there, so the
+        content-preserving rewrite used to persist that empty value: store_fname
+        cleared, checksum reset to the sha1 of empty. The bytes were already
+        unreadable, so nothing is lost by writing it -- except the record of
+        *which* file went missing and how big it was, which is exactly what a
+        restore needs.
+        """
+        self._patch_bucket()
+        attach = self._create_local_attachment('dangling', b'real content')
+        original_store_fname = attach.store_fname
+        original_checksum = attach.checksum
+
+        with patch.object(
+            type(self.env['ir.attachment']), '_file_read', autospec=True, return_value=b''
+        ):
+            failures, skipped = self.env['ir.attachment']._sync_ids_to_s3(self.env, [attach.id])
+
+        self.assertEqual(skipped, [attach.id])
+        self.assertEqual([f[0] for f in failures], [attach.id])
+        self.assertIn('unreadable', failures[0][1])
+        attach.invalidate_recordset()
+        self.assertEqual(attach.store_fname, original_store_fname)
+        self.assertEqual(attach.checksum, original_checksum)
+
+    def test_sync_runs_without_triggering_documents_recomputes(self):
+        """The relocation must not look like a content change.
+
+        write({'raw': ...}) always marks checksum modified, which cascades into
+        documents.document's stored thumbnail -- and for PDF/WebP that recompute
+        deletes ir_attachment rows outside the worker's own id stripe, which is
+        what produced the serialization failures.
+        """
+        self._patch_bucket()
+        attach = self._create_local_attachment('doc', b'pdf-ish content')
+        seen = []
+
+        Attachment = type(self.env['ir.attachment'])
+        original_write = Attachment.write
+
+        def record_context(records, vals):
+            seen.append(records.env.context)
+            return original_write(records, vals)
+
+        with patch.object(Attachment, 'write', autospec=True, side_effect=record_context):
+            self.env['ir.attachment']._sync_ids_to_s3(self.env, [attach.id])
+
+        self.assertTrue(seen)
+        self.assertTrue(all(ctx.get('no_document') for ctx in seen))
+        self.assertTrue(all(ctx.get('tracking_disable') for ctx in seen))
+
+    def test_dispatch_sync_chunks_keeps_siblings_when_one_worker_raises(self):
+        """One worker's exception must not discard the others' results.
+
+        list(executor.map(...)) is materialised eagerly, so the first exception
+        re-raised out of list() and the surviving workers' failures were thrown
+        away -- after their own cr.commit() had already made their writes
+        durable. The run ended partially applied with no record of it.
+        """
+        def worker(dbname, uid, context, ids, slot):
+            if slot == 0:
+                raise RuntimeError("boom")
+            return [(i, 'failed %s' % i) for i in ids], list(ids)
+
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor',
+                   _SequentialExecutor):
+            failures, skipped = self.env['ir.attachment']._dispatch_sync_chunks(
+                [1, 2, 3, 4], 2, worker)
+
+        # Striping [1,2,3,4] across 2 slots gives slot 0 = [1,3], slot 1 = [2,4].
+        self.assertEqual(sorted(i for i, _ in failures), [1, 2, 3, 4])
+        self.assertIn('boom', dict(failures)[1])
+        self.assertIn('boom', dict(failures)[3])
+        # The surviving worker's own results came back intact.
+        self.assertEqual(sorted(skipped), [2, 4])
+
+    def test_run_sync_chunk_turns_a_serialization_failure_into_retryable_failures(self):
+        """A chunk collision must not escape the worker and abort the run.
+
+        Chunks are striped by id, so their input sets are disjoint but their
+        write sets are not: relocating one attachment can delete another
+        chunk's row. Under REPEATABLE READ that is a serialization failure, and
+        it surfaces at commit rather than at the write that caused it.
+        """
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.db_connect',
+                   side_effect=psycopg2.errors.SerializationFailure("concurrent update")):
+            failures, skipped = self.env['ir.attachment']._run_sync_chunk(
+                'somedb', self.env.uid, {}, [11, 22], 0,
+                's3_filestore.sync', '_sync_ids_to_s3')
+
+        self.assertEqual(sorted(i for i, _ in failures), [11, 22])
+        # Retryable, so they must stay in the pending set rather than be skipped.
+        self.assertEqual(skipped, [])
 
     def test_cron_sync_to_s3_dispatches_chunks_by_concurrency(self):
         self._patch_bucket()
@@ -1120,31 +1363,26 @@ class TestS3Filestore(TransactionCase):
         calls = []
         executor_calls = []
 
-        class FakeExecutor:
-            """Runs chunks sequentially in the calling thread instead of real
-            threads, so the fake worker below can safely reuse the test's
-            single savepoint-backed cursor."""
-
+        class RecordingExecutor(_SequentialExecutor):
             def __init__(self, max_workers=None):
                 executor_calls.append(max_workers)
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def map(self, fn, iterable):
-                return [fn(x) for x in iterable]
+                super().__init__(max_workers)
 
         Attachment = type(self.env['ir.attachment'])
+        # Scope the pending set to this test's own rows, but keep the real
+        # predicate so a synced row stops matching and the loop terminates.
+        scoped = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [a.id for a in atts])],
+        ])
 
         def fake_worker(model_self, dbname, uid, context, ids, slot):
             calls.append((slot, list(ids)))
             return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids)
 
         with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
-                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(Attachment, '_get_pending_s3_domain', return_value=scoped), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', RecordingExecutor), \
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
 
@@ -1161,29 +1399,18 @@ class TestS3Filestore(TransactionCase):
 
     def test_cron_sync_to_s3_reports_active_files_per_slot(self):
         self._patch_bucket()
-        self._create_local_attachment('a1', b'content one')
-        self._create_local_attachment('a2', b'content two')
-        self._create_local_attachment('a3', b'content three')
+        atts = [
+            self._create_local_attachment('a1', b'content one'),
+            self._create_local_attachment('a2', b'content two'),
+            self._create_local_attachment('a3', b'content three'),
+        ]
         self.icp.set_param('s3_filestore.sync_concurrency', '3')
 
-        class FakeExecutor:
-            """See test_cron_sync_to_s3_dispatches_chunks_by_concurrency: runs
-            chunks sequentially in the calling thread so the fake worker can
-            safely reuse the test's own savepoint-backed cursor."""
-
-            def __init__(self, max_workers=None):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def map(self, fn, iterable):
-                return [fn(x) for x in iterable]
-
         Attachment = type(self.env['ir.attachment'])
+        scoped = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [a.id for a in atts])],
+        ])
         calls = []
 
         def fake_worker(model_self, dbname, uid, context, ids, slot):
@@ -1193,7 +1420,8 @@ class TestS3Filestore(TransactionCase):
             return self.env['ir.attachment']._sync_ids_to_s3(self.env, ids, on_progress=on_progress)
 
         with patch.object(Attachment, '_sync_chunk_to_s3_worker', autospec=True, side_effect=fake_worker), \
-                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(Attachment, '_get_pending_s3_domain', return_value=scoped), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', _SequentialExecutor), \
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
 
@@ -1220,17 +1448,25 @@ class TestS3Filestore(TransactionCase):
 
     def test_cron_sync_to_s3_concurrency_1_uses_single_slot(self):
         self._patch_bucket()
-        self._create_local_attachment('a1', b'content one')
-        self._create_local_attachment('a2', b'content two')
+        atts = [
+            self._create_local_attachment('a1', b'content one'),
+            self._create_local_attachment('a2', b'content two'),
+        ]
         self.icp.set_param('s3_filestore.sync_concurrency', '1')
 
+        Attachment = type(self.env['ir.attachment'])
+        scoped = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [a.id for a in atts])],
+        ])
         calls = []
 
         def fake_report(model_self, prefix, slot, attach):
             calls.append((prefix, slot, attach.name))
 
-        with patch.object(type(self.env['ir.attachment']), '_report_sync_progress',
+        with patch.object(Attachment, '_report_sync_progress',
                           autospec=True, side_effect=fake_report), \
+                patch.object(Attachment, '_get_pending_s3_domain', return_value=scoped), \
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
 
@@ -1262,19 +1498,43 @@ class TestS3Filestore(TransactionCase):
         synced = sum(1 for a in atts if a.store_fname and a.store_fname.startswith('s3://'))
         self.assertEqual(synced, 1)
 
-    def test_cron_sync_to_s3_stops_on_non_convergent_rows(self):
+    def test_cron_sync_to_s3_steps_over_non_convergent_rows(self):
+        """A batch that cannot converge is recorded and stepped over.
+
+        It must not end the run: ir.attachment._order is id desc, so stopping
+        here would strand every attachment below these behind a handful of
+        broken rows -- the original defect's shape, minus the infinite loop.
+        """
         self._patch_bucket()
-        att = self._create_local_attachment('stuck', b'stuck content')
-        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+        stuck = self._create_local_attachment('stuck', b'stuck content')
+        good = self._create_local_attachment('good', b'good content')
 
         Attachment = type(self.env['ir.attachment'])
-        with patch.object(Attachment, '_sync_ids_to_s3', return_value=[]), \
+        real_sync = Attachment._sync_ids_to_s3
+        scoped = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [stuck.id, good.id])],
+        ])
+
+        def sync_all_but_stuck(model_self, env, ids, on_progress=None):
+            movable = [i for i in ids if i != stuck.id]
+            failures, skipped = real_sync(model_self, env, movable, on_progress=on_progress)
+            return failures, skipped
+
+        with patch.object(Attachment, '_sync_ids_to_s3', autospec=True,
+                          side_effect=sync_all_but_stuck), \
+                patch.object(Attachment, '_get_pending_s3_domain', return_value=scoped), \
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3(batch_size=100)
 
         self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
-        self.assertIn(str(att.id), self.icp.get_param('s3_filestore.sync_last_error', ''))
+        self.assertIn(str(stuck.id), self.icp.get_param('s3_filestore.sync_last_error', ''))
         self.assertGreaterEqual(int(self.icp.get_param('s3_filestore.sync_failed_count', '0')), 1)
+        # The run still got past the stuck row.
+        good.invalidate_recordset()
+        self.assertTrue(good.store_fname.startswith('s3://'))
+        stuck.invalidate_recordset()
+        self.assertFalse(stuck.store_fname.startswith('s3://'))
 
     def test_cron_sync_from_s3_reschedules_on_cpu_budget(self):
         self._patch_bucket()
@@ -1651,7 +1911,9 @@ class TestS3Filestore(TransactionCase):
             self._run_repair()
 
         self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
-        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '0')
+        # Unset until something fails, so read it the way the dashboard does:
+        # only trigger_s3_metadata_repair() ever initialises it to '0'.
+        self.assertEqual(int(self.icp.get_param('s3_filestore.repair_failed_count') or 0), 0)
         self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'done')
 
     def test_repair_skips_an_object_too_large_to_copy(self):
@@ -1675,7 +1937,8 @@ class TestS3Filestore(TransactionCase):
 
         bucket.meta.client.copy_object.assert_not_called()
         self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
-        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '0')
+        # See test_repair_counts_a_missing_object_as_skipped_not_failed.
+        self.assertEqual(int(self.icp.get_param('s3_filestore.repair_failed_count') or 0), 0)
 
     def test_repair_preserves_unmodelled_system_headers(self):
         bucket, _ = self._patch_bucket()
