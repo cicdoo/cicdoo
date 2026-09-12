@@ -7,6 +7,7 @@
                 <div class="d-grid gap-2 d-sm-flex">
                     <button class="btn btn-primary" t-on-click="onSyncNow">Sync Now</button>
                     <button class="btn btn-outline-primary" t-on-click="onSyncBack">Sync Back to Local</button>
+                    <button class="btn btn-outline-primary" t-on-click="onRepairMetadata">Repair Metadata</button>
                     <button class="btn btn-outline-secondary" t-on-click="onRecomputeStats">Recompute Stats</button>
                     <button class="btn btn-secondary" t-on-click="load">Refresh</button>
                 </div>
@@ -144,6 +145,38 @@
                     </span>
                     <span t-if="state.data.sync_back_finished_at">
                         Finished: <t t-esc="state.data.sync_back_finished_at"/>
+                    </span>
+                </div>
+                <div class="alert alert-danger mt-3" role="alert" t-if="state.data.repair_last_error">
+                    <t t-esc="state.data.repair_last_error"/>
+                </div>
+                <div class="mt-4">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="mb-0">Metadata repair status</label>
+                        <span t-attf-class="badge #{state.data.repair_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.repair_state"/>
+                    </div>
+                    <div class="text-muted small">
+                        <t t-esc="state.data.repair_checked_count"/> object(s) checked,
+                        <t t-esc="state.data.repair_fixed_count"/> rewritten,
+                        <t t-esc="state.data.repair_failed_count"/> failed
+                    </div>
+                    <div class="mt-2" t-if="state.data.repair_active_files.length">
+                        <div class="text-muted small mb-1">
+                            <t t-esc="state.data.repair_active_files.length"/> thread(s) repairing now:
+                        </div>
+                        <ul class="list-unstyled small mb-0">
+                            <li t-foreach="state.data.repair_active_files" t-as="f" t-key="f.slot">
+                                #<t t-esc="f.slot"/>: <strong t-esc="f.name"/>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-3 text-muted small mt-2">
+                    <span t-if="state.data.repair_started_at">
+                        Started: <t t-esc="state.data.repair_started_at"/>
+                    </span>
+                    <span t-if="state.data.repair_finished_at">
+                        Finished: <t t-esc="state.data.repair_finished_at"/>
                     </span>
                 </div>
             </div>

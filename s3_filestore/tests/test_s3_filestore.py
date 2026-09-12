@@ -1,13 +1,30 @@
+import base64
+import io
+from contextlib import contextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import werkzeug.utils
 from botocore.exceptions import ClientError
+from werkzeug.test import EnvironBuilder
+from PIL import Image
+from werkzeug.exceptions import NotFound
 
+import odoo.http
 from odoo import fields
 from odoo.exceptions import AccessError, UserError
-from odoo.http import STATIC_CACHE_LONG
+from odoo.http import STATIC_CACHE_LONG, Response
 from odoo.tests.common import TransactionCase
 from odoo.tools import config, human_size
+
+from odoo.addons.s3_filestore.models.ir_attachment import (
+    DEFAULT_PUBLIC_REDIRECT_MAX_AGE,
+    S3_PRESIGNED_MAX_AGE,
+)
+
+WEBP_BYTES = b'RIFF' + b'\x00\x00\x00\x00' + b'WEBPVP8 ' + b'\x00' * 16
+SVG_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
 
 
 class TestS3Filestore(TransactionCase):
@@ -20,28 +37,55 @@ class TestS3Filestore(TransactionCase):
         # This instance may itself be neutralized; tests must control this
         # parameter explicitly rather than inherit whatever the live DB has.
         self.icp.set_param('database.is_neutralized', False)
+        # Same reasoning: a live DB usually has a public URL configured, which
+        # would silently route the presigned-fallback tests down the public
+        # branch instead. Tests that want it set it themselves.
+        self.icp.set_param('s3_filestore.public_url', '')
+        self.icp.set_param('s3_filestore.public_max_age', '')
         self.addCleanup(self.icp.set_param, 'ir_attachment.location', 'file')
 
     def _patch_bucket(self):
         store = {}
         content_types = {}
+        # Every kwarg the object was last written with, so tests can assert on
+        # CacheControl/Metadata without another mock.
+        metadata = {}
+
+        def record(key, kwargs):
+            metadata[key] = dict(kwargs)
+            content_types[key] = kwargs.get('ContentType')
 
         def fake_object(key):
             obj = MagicMock()
-            obj.put.side_effect = lambda Body, ContentType=None: (
+            obj.put.side_effect = lambda Body, **kwargs: (
                 store.__setitem__(key, Body),
-                content_types.__setitem__(key, ContentType),
+                record(key, kwargs),
             )
             obj.get.side_effect = lambda: {
                 'Body': MagicMock(read=lambda size=None: store[key][:size] if size is not None else store[key]),
             }
-            obj.delete.side_effect = lambda: store.pop(key, None)
+            obj.delete.side_effect = lambda: (store.pop(key, None), metadata.pop(key, None))
             return obj
+
+        def fake_head_object(Bucket, Key):
+            if Key not in store:
+                raise ClientError({'Error': {'Code': '404'}}, 'HeadObject')
+            head = dict(metadata.get(Key) or {})
+            head.setdefault('Metadata', {})
+            return head
+
+        def fake_copy_object(Bucket, Key, CopySource, MetadataDirective, **kwargs):
+            assert MetadataDirective == 'REPLACE', MetadataDirective
+            assert CopySource == {'Bucket': Bucket, 'Key': Key}, CopySource
+            record(Key, kwargs)
 
         bucket = MagicMock()
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
         bucket.content_types = content_types
+        bucket.object_metadata = metadata
+        bucket.meta.client.head_object.side_effect = fake_head_object
+        bucket.meta.client.copy_object.side_effect = fake_copy_object
 
         patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
         patcher.start()
@@ -98,6 +142,91 @@ class TestS3Filestore(TransactionCase):
         key = fname[len('s3://'):]
         self.assertEqual(bucket.content_types[key], 'image/webp')
 
+    def _s3_attachment(self, name, raw, mimetype=None):
+        """An attachment created straight onto the patched bucket."""
+        vals = {'name': name, 'raw': raw}
+        if mimetype:
+            vals['mimetype'] = mimetype
+        return self.env['ir.attachment'].create(vals)
+
+    def test_content_type_uses_declared_mimetype_for_unsniffable_svg(self):
+        # guess_mimetype() only recognises SVG when the bytes start with '<',
+        # so a BOM, a leading newline or leading spaces all sniff as text/plain.
+        for label, raw in [
+            ('bom', b'\xef\xbb\xbf<?xml version="1.0"?>' + SVG_BYTES),
+            ('newline', b'\n' + SVG_BYTES),
+            ('spaces', b'  ' + SVG_BYTES),
+        ]:
+            with self.subTest(label):
+                bucket, _ = self._patch_bucket()
+                attach = self._s3_attachment(f'{label}.svg', raw, 'image/svg+xml')
+                key = attach.store_fname[len('s3://'):]
+                self.assertEqual(bucket.content_types[key], 'image/svg+xml')
+
+    def test_content_type_uses_declared_mimetype_for_asset_bundles(self):
+        for name, mimetype, raw in [
+            ('web.assets_web.min.css', 'text/css', b'.o_main{color:red}'),
+            ('web.assets_web.min.js', 'application/javascript', b'odoo.define("x",()=>{});'),
+        ]:
+            with self.subTest(name):
+                bucket, _ = self._patch_bucket()
+                attach = self._s3_attachment(name, raw, mimetype)
+                key = attach.store_fname[len('s3://'):]
+                self.assertEqual(bucket.content_types[key], mimetype)
+
+    def test_content_type_keeps_neutered_mimetype(self):
+        # Core's _check_contents() forces text/plain on xml/html-like uploads
+        # from users without ir.ui.view write access. Sniffing the bytes back to
+        # image/svg+xml would re-enable stored script on the bucket's origin.
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('neutered.svg', SVG_BYTES, 'text/plain')
+        key = attach.store_fname[len('s3://'):]
+        self.assertEqual(attach.mimetype, 'text/plain')
+        self.assertEqual(bucket.content_types[key], 'text/plain')
+
+    def test_content_type_falls_back_to_sniff_without_a_row(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        self.assertEqual(bucket.content_types[fname[len('s3://'):]], 'image/svg+xml')
+
+    def test_content_type_falls_back_to_octet_stream(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(b'\x00\x01\x02\x03', 'deadbeef')
+        self.assertEqual(
+            bucket.content_types[fname[len('s3://'):]], 'application/octet-stream')
+
+    def test_generic_declared_mimetype_does_not_beat_the_sniff(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('blob', SVG_BYTES, 'application/octet-stream')
+        key = attach.store_fname[len('s3://'):]
+        self.assertEqual(bucket.content_types[key], 'image/svg+xml')
+
+    def test_file_write_sets_cache_control_and_metadata(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        written = bucket.object_metadata[fname[len('s3://'):]]
+        self.assertEqual(written['CacheControl'], 'public, max-age=31536000, immutable')
+        self.assertEqual(
+            written['Metadata'], {'odoo-mimetype': 'image/svg+xml', 'checksum': 'deadbeef'})
+
+    def test_cache_control_is_configurable_and_omittable(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+
+        self.icp.set_param('s3_filestore.object_cache_control', 'public, max-age=60')
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        self.assertEqual(
+            bucket.object_metadata[fname[len('s3://'):]]['CacheControl'], 'public, max-age=60')
+
+        # 'none', not '': set_param deletes a parameter set to an empty string,
+        # which would just restore the default.
+        self.icp.set_param('s3_filestore.object_cache_control', 'none')
+        fname = Attachment._file_write(SVG_BYTES, 'cafe')
+        self.assertNotIn('CacheControl', bucket.object_metadata[fname[len('s3://'):]])
+
     def test_file_read_raises_on_client_error(self):
         bucket, _ = self._patch_bucket()
         Attachment = self.env['ir.attachment']
@@ -147,6 +276,311 @@ class TestS3Filestore(TransactionCase):
         attach = self.env['ir.attachment'].create({'name': name, 'raw': content})
         self.icp.set_param('ir_attachment.location', 's3')
         return attach
+
+    def _png_bytes(self, size=(400, 300)):
+        buf = io.BytesIO()
+        Image.new('RGB', size, (255, 0, 0)).save(buf, 'PNG')
+        return buf.getvalue()
+
+    @contextmanager
+    def _mock_request(self, path='/web/image/1'):
+        """Push a minimal request onto the real stack.
+
+        ``odoo.http.request`` is a LocalStack proxy, so pushing is the only
+        patch that reaches both ir_binary's imported name and the module's.
+        The environ has to be a real WSGI one: core's data-stream path calls
+        werkzeug's ``send_file()``, which builds a conditional response from it.
+        """
+        environ = EnvironBuilder(path=path).get_environ()
+        dbname = self.env.cr.dbname
+
+        class FakeRequest:
+            db = dbname  # core resolves the filestore path from this
+            httprequest = SimpleNamespace(environ=environ, args={})
+
+            def redirect(self, location, code=303, local=True):
+                return werkzeug.utils.redirect(location, code, Response=Response)
+
+        req = FakeRequest()
+        odoo.http._request_stack.push(req)
+        try:
+            yield req
+        finally:
+            odoo.http._request_stack.pop()
+
+    # ------------------------------------------------------------------
+    # Resizing: core refuses to transform a url stream, so an S3-backed
+    # image must yield real bytes whenever a size is actually requested.
+    # ------------------------------------------------------------------
+
+    def _public_image(self, raw=None, mimetype='image/png', name='img.png'):
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        return self.env['ir.attachment'].create({
+            'name': name,
+            'raw': self._png_bytes() if raw is None else raw,
+            'mimetype': mimetype,
+            'public': True,
+        })
+
+    def test_image_stream_with_explicit_size_is_resized_locally(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request():
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(Image.open(io.BytesIO(stream.data)).size, (200, 150))
+
+    def test_image_stream_crop_is_resized_locally(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request():
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200, crop='center')
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(Image.open(io.BytesIO(stream.data)).size, (200, 200))
+
+    def test_image_stream_without_size_still_redirects(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._public_image()
+        stream = self.env['ir.binary']._get_image_stream_from(attach, 'raw')
+        self.assertEqual(stream.type, 'url')
+        self.assertTrue(stream.url.startswith('https://cdn.example.com/'))
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_image_stream_resize_reaches_attachment_backed_field(self):
+        """Guards the subtle half of the fix: _record_to_stream() re-searches
+        attachment-backed binary fields through `self.env`, not through the
+        record, so the force-local flag has to be set on the ir.binary
+        recordset too. Setting it only on `record` makes this return a url
+        stream (and therefore an unresized image)."""
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        partner = self.env['res.partner'].create({
+            'name': 'Avatar Co',
+            'image_1920': base64.b64encode(self._png_bytes((512, 512))),
+        })
+        with self._mock_request():
+            stream = self.env['ir.binary']._get_image_stream_from(
+                partner, 'image_1920', width=200, height=200)
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(Image.open(io.BytesIO(stream.data)).size, (200, 200))
+
+    def test_resize_predicate_matches_core(self):
+        """image.mixin already stores its size variants at the right size, so a
+        size merely *guessed* from the field name must not force a download.
+        Same for quality alone, which core never resizes for."""
+        IrBinary = self.env['ir.binary']
+        self.assertFalse(IrBinary._s3_resize_requested(0, 0, False, 0))
+        self.assertFalse(IrBinary._s3_resize_requested(0, 0, False, 90))
+        self.assertTrue(IrBinary._s3_resize_requested(200, 0, False, 0))
+        self.assertTrue(IrBinary._s3_resize_requested(0, 200, False, 0))
+        self.assertTrue(IrBinary._s3_resize_requested(0, 0, 'center', 0))
+
+    def test_image_stream_svg_is_not_downloaded_for_resize(self):
+        self._patch_bucket()
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='a.svg')
+        with patch.object(
+            type(self.env['ir.attachment']), '_file_read', autospec=True
+        ) as file_read:
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+            file_read.assert_not_called()
+        self.assertEqual(stream.type, 'url')
+
+    def test_image_stream_webp_is_not_downloaded_for_resize(self):
+        self._patch_bucket()
+        attach = self._public_image(raw=WEBP_BYTES, mimetype='image/webp', name='a.webp')
+        with patch.object(
+            type(self.env['ir.attachment']), '_file_read', autospec=True
+        ) as file_read:
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+            file_read.assert_not_called()
+        self.assertEqual(stream.type, 'url')
+
+    def test_image_stream_resize_of_private_attachment_streams_bytes(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self.env['ir.attachment'].create({
+            'name': 'p.png', 'raw': self._png_bytes(), 'mimetype': 'image/png', 'public': False,
+        })
+        with self._mock_request():
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+        self.assertEqual(stream.type, 'data')
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_image_stream_resize_ignored_for_local_storage(self):
+        attach = self._create_local_attachment('local.png', self._png_bytes())
+        with patch.object(
+            type(self.env['ir.attachment']), '_get_s3_bucket', autospec=True
+        ) as get_bucket, self._mock_request():
+            stream = self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+            get_bucket.assert_not_called()
+        self.assertEqual(stream.type, 'data')
+
+    def test_to_http_stream_force_local_context_returns_data(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        stream = attach.with_context(s3_filestore_force_local=True)._to_http_stream()
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(stream.size, len(attach.raw))
+        self.assertEqual(stream.etag, attach.checksum)
+
+    def test_to_http_stream_force_local_ignored_for_svg(self):
+        self._patch_bucket()
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='a.svg')
+        stream = attach.with_context(s3_filestore_force_local=True)._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+
+    def test_image_stream_resize_raises_not_found_when_object_missing(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._public_image()
+        bucket.Object.side_effect = None
+        bucket.Object.return_value.get.side_effect = ClientError(
+            {'Error': {'Code': 'NoSuchKey'}}, 'GetObject')
+        with self.assertRaises(NotFound):
+            self.env['ir.binary']._get_image_stream_from(
+                attach, 'raw', width=200, height=200)
+
+    # ------------------------------------------------------------------
+    # Cache headers: core's url branch drops send_file_kwargs entirely, so
+    # unique= / nocache= were silently ignored.
+    # ------------------------------------------------------------------
+
+    def test_redirect_response_honours_unique_immutable(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request():
+            res = attach._to_http_stream().get_response(
+                immutable=True, max_age=STATIC_CACHE_LONG)
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(res.cache_control.max_age, STATIC_CACHE_LONG)
+        self.assertIn('immutable', res.headers['Cache-Control'])
+        self.assertTrue(res.cache_control.public)
+
+    def test_redirect_response_honours_nocache(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request():
+            res = attach._to_http_stream().get_response(max_age=None)
+        # Explicitly not core's 301, which would carry no Cache-Control at all.
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res.cache_control.no_cache)
+        self.assertEqual(res.cache_control.max_age, 0)
+
+    def test_redirect_response_default_max_age_is_short(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request():
+            res = attach._to_http_stream().get_response()
+        self.assertEqual(res.cache_control.max_age, DEFAULT_PUBLIC_REDIRECT_MAX_AGE)
+        self.assertNotIn('immutable', res.headers['Cache-Control'])
+
+    def test_redirect_response_public_max_age_is_configurable(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_max_age', '60')
+        attach = self._public_image()
+        with self._mock_request():
+            res = attach._to_http_stream().get_response()
+        self.assertEqual(res.cache_control.max_age, 60)
+
+    def test_redirect_response_presigned_is_private_and_capped(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self.env['ir.attachment'].create({
+            'name': 'p.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        with self._mock_request():
+            res = attach._to_http_stream().get_response(
+                immutable=True, max_age=STATIC_CACHE_LONG)
+        # A shared cache must never outlive the signature.
+        self.assertLessEqual(res.cache_control.max_age, S3_PRESIGNED_MAX_AGE)
+        self.assertTrue(res.cache_control.private)
+        self.assertNotIn('immutable', res.headers['Cache-Control'])
+        self.assertFalse(res.cache_control.public)
+
+    def test_redirect_response_public_flag_set_by_access_token_is_honoured(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        stream = attach._to_http_stream()
+        stream.public = True  # mirrors web/controllers/binary.py access_token path
+        with self._mock_request():
+            res = stream.get_response()
+        self.assertTrue(res.cache_control.public)
+
+    # ------------------------------------------------------------------
+    # Download filename: the object is shared by every attachment with the
+    # same bytes, so the name can only be applied per request.
+    # ------------------------------------------------------------------
+
+    def _presign_params(self, bucket):
+        return bucket.meta.client.generate_presigned_url.call_args.kwargs['Params']
+
+    def test_download_presigns_with_content_disposition(self):
+        bucket, _ = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({
+            'name': 'quarterly report.pdf', 'raw': b'%PDF-1.4 fake',
+            'mimetype': 'application/pdf', 'public': False,
+        })
+        with self._mock_request():
+            attach._to_http_stream().get_response(as_attachment=True)
+        params = self._presign_params(bucket)
+        self.assertEqual(
+            params['ResponseContentDisposition'], 'attachment; filename="quarterly report.pdf"')
+        self.assertEqual(params['ResponseContentType'], 'application/pdf')
+
+    def test_download_of_public_attachment_leaves_the_cdn_for_a_signed_url(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._public_image(name='photo.png')
+        with self._mock_request():
+            res = attach._to_http_stream().get_response(as_attachment=True)
+        # A plain CDN URL cannot carry a per-request disposition.
+        self.assertNotIn('cdn.example.com', res.headers['Location'])
+        self.assertEqual(
+            self._presign_params(bucket)['ResponseContentDisposition'],
+            'attachment; filename=photo.png')
+        # The signature expires, so the redirect must stop being cached long.
+        self.assertLessEqual(res.cache_control.max_age, S3_PRESIGNED_MAX_AGE)
+        self.assertNotIn('immutable', res.headers['Cache-Control'])
+
+    def test_inline_public_render_still_uses_the_cdn(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._public_image(name='photo.png')
+        with self._mock_request():
+            res = attach._to_http_stream().get_response()
+        self.assertIn('cdn.example.com', res.headers['Location'])
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_download_disposition_escapes_non_ascii_names(self):
+        bucket, _ = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({
+            'name': 'rapport financié.pdf', 'raw': b'%PDF-1.4 fake',
+            'mimetype': 'application/pdf', 'public': False,
+        })
+        with self._mock_request():
+            attach._to_http_stream().get_response(as_attachment=True)
+        disposition = self._presign_params(bucket)['ResponseContentDisposition']
+        self.assertIn("filename*=UTF-8''rapport%20financi%C3%A9.pdf", disposition)
+        self.assertIn('filename="rapport financie.pdf"', disposition)
+
+    def test_get_response_data_stream_still_uses_core(self):
+        self._patch_bucket()
+        bundle = self.env['ir.attachment'].create({
+            'name': 'web.assets_web.min.css',
+            'raw': b'body{color:red}',
+            'mimetype': 'text/css',
+            'res_model': 'ir.ui.view',
+            'res_id': 0,
+            'public': True,
+        })
+        stream = bundle._to_http_stream()
+        self.assertEqual(stream.type, 'data')
+        with self._mock_request():
+            res = stream.get_response()
+        self.assertEqual(res.status_code, 200)
 
     def test_cron_sync_migrates_pending_attachments(self):
         self._patch_bucket()
@@ -298,7 +732,9 @@ class TestS3Filestore(TransactionCase):
         stream = attach._to_http_stream()
         self.assertEqual(stream.type, 'url')
         self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
-        self.assertEqual(stream.max_age, STATIC_CACHE_LONG)
+        # Short by default: this URL carries no cache buster. Requests that do
+        # pass unique= still get STATIC_CACHE_LONG via the controller kwargs.
+        self.assertEqual(stream.max_age, DEFAULT_PUBLIC_REDIRECT_MAX_AGE)
         bucket.meta.client.generate_presigned_url.assert_not_called()
 
     def test_to_http_stream_private_attachment_still_presigned_when_public_url_configured(self):
@@ -320,7 +756,8 @@ class TestS3Filestore(TransactionCase):
         })
         stream = attach._to_http_stream()
         self.assertEqual(stream.type, 'url')
-        self.assertEqual(stream.max_age, 300)
+        self.assertEqual(stream.max_age, S3_PRESIGNED_MAX_AGE)
+        self.assertEqual(stream.max_age_cap, S3_PRESIGNED_MAX_AGE)
         bucket.meta.client.generate_presigned_url.assert_called_once()
 
     def test_ensure_s3_cors_adds_missing_expose_headers_to_existing_rule(self):
@@ -990,3 +1427,218 @@ class TestS3Filestore(TransactionCase):
                 patch.object(self.env.cr, 'commit'):
             self.env['ir.attachment']._cron_sync_to_s3()
         mock_refresh.assert_called_once()
+
+    # -- metadata repair ---------------------------------------------------
+
+    def _corrupt_object_metadata(self, bucket, key, **overrides):
+        """Put the object back into the pre-fix state: sniffed Content-Type,
+        no Cache-Control, no user metadata."""
+        bucket.object_metadata[key] = {'ContentType': 'text/plain', 'Metadata': {}, **overrides}
+        bucket.content_types[key] = bucket.object_metadata[key]['ContentType']
+
+    def _run_repair(self, **kwargs):
+        # Sequential, so the repair runs on the test's own savepoint-backed
+        # cursor instead of the per-worker cursors the thread pool opens.
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+        with patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_repair_s3_metadata(**kwargs)
+
+    def _keys_passed_to(self, mock):
+        """Keys an S3 client mock was called with.
+
+        The repair walks every S3-backed attachment in the database, so these
+        tests assert on the keys they created themselves. Global counters would
+        also count whatever else the database happens to hold.
+        """
+        return [call.kwargs['Key'] for call in mock.call_args_list]
+
+    def test_repair_rewrites_wrong_content_type_without_moving_bytes(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('web.assets_web.min.css', b'.o_main{color:red}', 'text/css')
+        key = attach.store_fname[len('s3://'):]
+        self._corrupt_object_metadata(bucket, key)
+
+        bucket.Object.reset_mock()
+        self._run_repair()
+
+        self.assertEqual(bucket.content_types[key], 'text/css')
+        self.assertEqual(
+            bucket.object_metadata[key]['CacheControl'], 'public, max-age=31536000, immutable')
+        self.assertEqual(bucket.object_metadata[key]['Metadata']['odoo-mimetype'], 'text/css')
+        self.assertEqual(self._keys_passed_to(bucket.meta.client.copy_object), [key])
+        # copy_object is a server-side metadata rewrite: no GET, no PUT.
+        bucket.Object.assert_not_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'done')
+
+    def test_repair_is_a_noop_when_metadata_already_matches(self):
+        bucket, _ = self._patch_bucket()
+        attach = self._s3_attachment('ok.svg', SVG_BYTES, 'image/svg+xml')
+        key = attach.store_fname[len('s3://'):]
+
+        self._run_repair()
+
+        self.assertIn(key, self._keys_passed_to(bucket.meta.client.head_object))
+        self.assertNotIn(key, self._keys_passed_to(bucket.meta.client.copy_object))
+
+    def test_repair_checks_a_shared_key_once(self):
+        bucket, _ = self._patch_bucket()
+        for i in range(3):
+            attach = self._s3_attachment(f'copy{i}.svg', SVG_BYTES, 'image/svg+xml')
+        key = attach.store_fname[len('s3://'):]
+
+        self._run_repair()
+
+        checked = self._keys_passed_to(bucket.meta.client.head_object)
+        self.assertEqual(checked.count(key), 1)
+
+    def test_repair_reads_bytes_only_without_a_usable_mimetype(self):
+        bucket, _ = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        # Written with no attachment row at all, so nothing declares a mimetype.
+        fname = Attachment._file_write(SVG_BYTES, 'deadbeef')
+        key = fname[len('s3://'):]
+        self._corrupt_object_metadata(bucket, key)
+
+        self.assertEqual(Attachment._get_desired_s3_metadata(key)['ContentType'], 'image/svg+xml')
+
+    def test_repair_records_failures_and_keeps_going(self):
+        bucket, _ = self._patch_bucket()
+        keys = [
+            self._s3_attachment('a.css', b'.a{}', 'text/css').store_fname[len('s3://'):],
+            self._s3_attachment('b.css', b'.b{}', 'text/css').store_fname[len('s3://'):],
+        ]
+        for key in keys:
+            self._corrupt_object_metadata(bucket, key)
+
+        calls = []
+
+        def flaky(Bucket, Key, CopySource, MetadataDirective, **kwargs):
+            calls.append(Key)
+            if Key == keys[0]:
+                raise ClientError({'Error': {'Code': 'InternalError'}}, 'CopyObject')
+            bucket.object_metadata[Key] = dict(kwargs)
+            bucket.content_types[Key] = kwargs.get('ContentType')
+
+        bucket.meta.client.copy_object.side_effect = flaky
+        self._run_repair()
+
+        # The failure on the first key did not stop the second from being fixed.
+        self.assertEqual(sorted(calls), sorted(keys))
+        self.assertEqual(bucket.content_types[keys[0]], 'text/plain')
+        self.assertEqual(bucket.content_types[keys[1]], 'text/css')
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_failed_count'), '1')
+        self.assertIn('InternalError', self.icp.get_param('s3_filestore.repair_last_error'))
+
+    def test_repair_resets_cursor_on_completion(self):
+        bucket, _ = self._patch_bucket()
+        self._s3_attachment('a.css', b'.a{}', 'text/css')
+        self._run_repair()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_last_id'), '0')
+
+    def test_repair_reschedules_on_time_budget(self):
+        bucket, _ = self._patch_bucket()
+        self._s3_attachment('a.css', b'.a{}', 'text/css')
+        self._s3_attachment('b.css', b'.b{}', 'text/css')
+
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger:
+            self._run_repair(batch_size=1, time_budget=-1)
+
+        mock_trigger.assert_called_once()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'running')
+        # The cursor moved, so the next slice starts after the first object.
+        self.assertNotEqual(self.icp.get_param('s3_filestore.repair_last_id'), '0')
+
+    def test_repair_dispatches_chunks_by_concurrency(self):
+        bucket, _ = self._patch_bucket()
+        keys = [
+            self._s3_attachment(f'a{i}.css', f'.a{i}{{}}'.encode(), 'text/css')
+            .store_fname[len('s3://'):]
+            for i in range(3)
+        ]
+        self.icp.set_param('s3_filestore.sync_concurrency', '3')
+
+        class FakeExecutor:
+            """See test_cron_sync_to_s3_dispatches_chunks_by_concurrency: runs
+            chunks sequentially in the calling thread so the fake worker can
+            safely reuse the test's own savepoint-backed cursor."""
+
+            def __init__(self, max_workers=None):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def map(self, fn, iterable):
+                return [fn(x) for x in iterable]
+
+        Attachment = type(self.env['ir.attachment'])
+        calls = []
+
+        def fake_worker(model_self, dbname, uid, context, batch, mimetypes_by_key, slot):
+            calls.append((slot, [fname for _id, fname in batch]))
+            return self.env['ir.attachment']._repair_keys(
+                self.env, batch, mimetypes_by_key, slot=slot)
+
+        with patch.object(Attachment, '_repair_chunk_worker', autospec=True, side_effect=fake_worker), \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', FakeExecutor), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_repair_s3_metadata()
+
+        self.assertEqual({slot for slot, _ in calls}, {0, 1, 2})
+        dispatched = [fname[len('s3://'):] for _slot, fnames in calls for fname in fnames]
+        for key in keys:
+            self.assertIn(key, dispatched)
+
+    def test_repair_blocked_when_neutralized(self):
+        self._patch_bucket()
+        self.icp.set_param('database.is_neutralized', True)
+        self._run_repair()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'blocked')
+        self.assertIn('neutralized', self.icp.get_param('s3_filestore.repair_last_error'))
+
+    def test_repair_idle_when_storage_is_not_s3(self):
+        self._patch_bucket()
+        self.icp.set_param('ir_attachment.location', 'file')
+        self._run_repair()
+        self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'idle')
+
+    def test_trigger_s3_metadata_repair_triggers_cron_not_inline(self):
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), '_cron_repair_s3_metadata') as mock_run:
+            result = self.env['ir.attachment'].trigger_s3_metadata_repair()
+        self.assertFalse(result['already_running'])
+        mock_trigger.assert_called_once()
+        mock_run.assert_not_called()
+
+    def test_trigger_s3_metadata_repair_blocked_while_running_and_fresh(self):
+        self.icp.set_param('s3_filestore.repair_state', 'running')
+        self.icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger:
+            result = self.env['ir.attachment'].trigger_s3_metadata_repair()
+        self.assertTrue(result['already_running'])
+        mock_trigger.assert_not_called()
+
+    def test_trigger_s3_metadata_repair_allowed_when_running_state_is_stale(self):
+        self.icp.set_param('s3_filestore.repair_state', 'running')
+        self.icp.set_param(
+            's3_filestore.repair_started_at', fields.Datetime.now() - timedelta(hours=2))
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger:
+            result = self.env['ir.attachment'].trigger_s3_metadata_repair()
+        self.assertFalse(result['already_running'])
+        mock_trigger.assert_called_once()
+
+    def test_trigger_s3_metadata_repair_requires_group_system(self):
+        self.env.user.write({'group_ids': [(3, self.env.ref('base.group_system').id)]})
+        with self.assertRaises(AccessError):
+            self.env['ir.attachment'].trigger_s3_metadata_repair()
+
+    def test_get_s3_sync_status_includes_repair_counters(self):
+        self.icp.set_param('s3_filestore.repair_fixed_count', '23')
+        self.icp.set_param('s3_filestore.repair_checked_count', '120')
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertEqual(status['repair_fixed_count'], 23)
+        self.assertEqual(status['repair_checked_count'], 120)
+        self.assertEqual(status['repair_active_files'], [])

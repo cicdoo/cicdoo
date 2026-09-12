@@ -18,6 +18,17 @@
         <field name="interval_type">minutes</field>
         <field name="active">True</field>
     </record>
+    <!-- Maintenance action, triggered from the dashboard: inactive so it never
+         re-walks the whole bucket on a timer. -->
+    <record id="ir_cron_repair_s3_metadata" model="ir.cron">
+        <field name="name">S3 Filestore: repair object metadata</field>
+        <field name="model_id" ref="base.model_ir_attachment"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_repair_s3_metadata()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">days</field>
+        <field name="active">False</field>
+    </record>
     <record id="ir_cron_refresh_stats" model="ir.cron">
         <field name="name">S3 Filestore: refresh dashboard stats</field>
         <field name="model_id" ref="base.model_ir_attachment"/>

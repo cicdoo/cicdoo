@@ -46,6 +46,17 @@ class S3FilestoreDashboard extends Component {
         await this.load();
     }
 
+    async onRepairMetadata() {
+        const result = await this.orm.call("ir.attachment", "trigger_s3_metadata_repair", []);
+        this.notification.add(
+            result.already_running
+                ? "A metadata repair is already running."
+                : "Metadata repair started in background — refresh to track progress.",
+            { type: result.already_running ? "warning" : "success" }
+        );
+        await this.load();
+    }
+
     async onRecomputeStats() {
         await this.orm.call("ir.attachment", "refresh_s3_stats_now", []);
         this.notification.add(

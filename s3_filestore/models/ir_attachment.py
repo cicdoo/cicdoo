@@ -2,15 +2,19 @@ import logging
 import resource
 import sys
 import time
+import unicodedata
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg2
 from werkzeug.exceptions import NotFound
+from werkzeug.http import dump_options_header
+from werkzeug.urls import url_quote
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
-from odoo.http import STATIC_CACHE_LONG, Stream
+from odoo.http import STATIC_CACHE_LONG, Stream, request
 from odoo.sql_db import db_connect
 from odoo.tools import config, human_size
 from odoo.tools.mimetypes import guess_mimetype
@@ -30,6 +34,128 @@ except ImportError:
 S3_MARKER = 's3://'
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
 _ASSET_BUNDLE_MIMETYPES = ('text/css', 'application/javascript')
+
+S3_PRESIGNED_EXPIRES_IN = 300
+# Never let a shared cache hold a presigned redirect past the signature's own
+# lifetime, or visitors get SignatureExpired from the bucket. Same margin as
+# core's cloud_storage addon.
+S3_PRESIGNED_MAX_AGE = S3_PRESIGNED_EXPIRES_IN - 10
+# /web/image/<xmlid> carries no cache buster, so a long max-age would strand
+# clients on a stale content-addressed key. Requests that do carry unique= still
+# get STATIC_CACHE_LONG + immutable from the controller kwargs.
+DEFAULT_PUBLIC_REDIRECT_MAX_AGE = 300
+# ImageProcess leaves these untouched (odoo/tools/image.py: self.image = False
+# for SVG and WEBP, and image_quality() then returns self.source verbatim), so
+# downloading them from S3 in order to "resize" them is pure waste.
+_PASSTHROUGH_IMAGE_MIMETYPES = ('image/svg+xml', 'image/webp')
+
+# The generic mimetype core falls back to when it has nothing better; carries no
+# information, so never let it outrank a sniff.
+GENERIC_MIMETYPE = 'application/octet-stream'
+# Keys are the sha1 of their own content, so the bytes at a key can never
+# change. Private attachments are still gated by the presigned signature: a
+# shared cache can only replay a stored response to someone already holding the
+# same signed URL.
+DEFAULT_OBJECT_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+
+
+def _content_disposition(download_name, as_attachment=True):
+    """Build a Content-Disposition value for ``download_name``.
+
+    Mirrors odoo/tools/_vendor/send_file.py so a redirect to the bucket names
+    the file exactly the way streaming it through Odoo would, RFC 5987
+    ``filename*`` fallback included.
+    """
+    try:
+        download_name.encode('ascii')
+    except UnicodeEncodeError:
+        simple = unicodedata.normalize('NFKD', download_name)
+        simple = simple.encode('ascii', 'ignore').decode('ascii')
+        names = {'filename': simple, 'filename*': f"UTF-8''{url_quote(download_name, safe='')}"}
+    else:
+        names = {'filename': download_name}
+    return dump_options_header('attachment' if as_attachment else 'inline', names)
+
+
+class S3RedirectStream(Stream):
+    """Stream that redirects to S3 while honouring the cache kwargs the web
+    controllers compute.
+
+    ``Stream.get_response()`` returns early for ``type == 'url'`` streams and
+    never looks at ``send_file_kwargs``, so the ``unique=`` / ``nocache=``
+    handling in web/controllers/binary.py is silently dropped and whatever
+    ``max_age`` the stream was built with wins unconditionally.
+    """
+
+    # When set, caps max_age and forbids `immutable` (presigned URLs expire).
+    max_age_cap = None
+    # Callable(**response_params) -> presigned URL. Set when the stream can be
+    # re-signed to carry a per-request Content-Disposition.
+    presign = None
+
+    def get_response(self, as_attachment=None, immutable=None,
+                     content_security_policy="default-src 'none'",
+                     **send_file_kwargs):
+        if self.type != 'url':
+            return super().get_response(
+                as_attachment=as_attachment, immutable=immutable,
+                content_security_policy=content_security_policy,
+                **send_file_kwargs)
+
+        if as_attachment is None:
+            as_attachment = self.as_attachment
+        if as_attachment and self.presign and self.download_name:
+            # The object is content-addressed and shared by every attachment
+            # with the same bytes, so the filename cannot live on it. Re-sign
+            # with the name this particular attachment carries. A CDN URL can't
+            # do this, hence the switch to a presigned one -- which expires, so
+            # the caching rules below have to tighten with it.
+            try:
+                self.url = self.presign(
+                    ResponseContentDisposition=_content_disposition(
+                        self.download_name, as_attachment=True),
+                    **({'ResponseContentType': self.mimetype} if self.mimetype else {}),
+                )
+            except ClientError:
+                # Serving the file under the wrong name beats a 500. Only the
+                # filename is lost; the URL already on the stream still works.
+                _logger.info(
+                    "Could not presign a download URL for %s", self.download_name, exc_info=True)
+            else:
+                self.max_age_cap = S3_PRESIGNED_MAX_AGE
+
+        if immutable is None:
+            immutable = self.immutable
+        # Mirrors core: an explicit kwarg wins even when it is None (nocache).
+        if 'max_age' in send_file_kwargs:
+            max_age = send_file_kwargs['max_age']
+        else:
+            max_age = STATIC_CACHE_LONG if immutable else self.max_age
+        if self.max_age_cap is not None:
+            immutable = False
+            if max_age is None or max_age > self.max_age_cap:
+                max_age = self.max_age_cap
+
+        # Always 302, never core's 301: a permanent redirect with no
+        # Cache-Control is worse than the over-caching being fixed here.
+        res = request.redirect(self.url, code=302, local=False)
+        cc = res.cache_control
+        if max_age and max_age > 0:
+            cc.max_age = max_age
+            # Core emits a bare max-age here. Be explicit instead, so a shared
+            # cache never stores a redirect carrying a presigned URL.
+            if self.public:
+                cc.public = True
+            else:
+                cc.private = True
+            if immutable:
+                cc['immutable'] = None
+        else:
+            cc.no_cache = True
+            cc.max_age = 0
+            if not self.public:
+                cc.private = True
+        return res
 
 
 class IrAttachment(models.Model):
@@ -86,12 +212,44 @@ class IrAttachment(models.Model):
         return prefix.strip('/') + '/' if prefix else ''
 
     @api.model
+    def _get_s3_presigned_url(self, key, **response_params):
+        """Presigned GET for ``key``.
+
+        ``response_params`` are the ``Response*`` overrides S3 applies to the
+        signed request (ResponseContentDisposition, ResponseContentType); they
+        are the only way to give a shared content-addressed object a
+        per-attachment filename.
+        """
+        bucket = self._get_s3_bucket()
+        return bucket.meta.client.generate_presigned_url(
+            'get_object',
+            Params={'Bucket': bucket.name, 'Key': key, **response_params},
+            ExpiresIn=S3_PRESIGNED_EXPIRES_IN,
+        )
+
+    @api.model
     def _get_s3_public_url(self, key):
         icp = self.env['ir.config_parameter'].sudo()
         base = icp.get_param('s3_filestore.public_url')
         if not base:
             return None
         return base.rstrip('/') + '/' + key
+
+    @api.model
+    def _get_s3_redirect_max_age(self):
+        """How long a public S3 redirect may be cached when the request carries
+        no ``unique=``. With ``unique`` the controllers pass immutable +
+        STATIC_CACHE_LONG explicitly and that still wins.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        value = icp.get_param('s3_filestore.public_max_age')
+        try:
+            return int(value) if value else DEFAULT_PUBLIC_REDIRECT_MAX_AGE
+        except ValueError:
+            _logger.warning(
+                "Invalid s3_filestore.public_max_age %r, falling back to %s",
+                value, DEFAULT_PUBLIC_REDIRECT_MAX_AGE)
+            return DEFAULT_PUBLIC_REDIRECT_MAX_AGE
 
     @api.model
     def _get_cron_time_budget(self):
@@ -517,6 +675,204 @@ class IrAttachment(models.Model):
         self._refresh_s3_stats()
 
     @api.model
+    def _get_repair_batch(self, last_id, batch_size):
+        """Up to batch_size distinct S3 keys, past the ``last_id`` cursor.
+
+        Grouped by store_fname so a key shared by many attachments is checked
+        once, and ordered by the group's lowest id so the cursor moves forward
+        across cron slices.
+
+        The cursor is compared in HAVING, against the group's min(id), not in
+        WHERE against each row: filtering rows first would leave the remaining
+        rows of an already-processed key forming a fresh group with a higher
+        min(id), and the key would be re-checked once per attachment sharing it.
+        """
+        self.env.cr.execute("""
+              SELECT min(id) AS from_id, store_fname
+                FROM ir_attachment
+               WHERE type = 'binary' AND store_fname LIKE %s
+            GROUP BY store_fname
+              HAVING min(id) > %s
+            ORDER BY from_id
+               LIMIT %s
+        """, [S3_MARKER + '%', last_id, batch_size])
+        return self.env.cr.fetchall()
+
+    @api.model
+    def _get_desired_s3_metadata(self, key, declared_mimetype=None):
+        content_type = declared_mimetype or self._get_s3_declared_mimetype(key)
+        if not content_type:
+            # No row carries a usable mimetype, so the bytes are the only
+            # source left. Costs a GET, which is why it is the last resort.
+            content_type = guess_mimetype(self._file_read(S3_MARKER + key)) or GENERIC_MIMETYPE
+        # The key's last segment is the sha1 the object is addressed by.
+        return self._get_s3_object_metadata(content_type, key.rsplit('/', 1)[-1])
+
+    @api.model
+    def _repair_s3_object_metadata(self, key, declared_mimetype=None):
+        """Rewrite the object's metadata if it drifted. Returns whether it did.
+
+        Uses copy_object with MetadataDirective=REPLACE, a server-side rewrite
+        of the metadata only: the bytes are never downloaded or re-uploaded.
+        """
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+        head = client.head_object(Bucket=bucket.name, Key=key)
+        desired = self._get_desired_s3_metadata(key, declared_mimetype)
+
+        current = {'ContentType': head.get('ContentType'), 'Metadata': head.get('Metadata') or {}}
+        if head.get('CacheControl'):
+            current['CacheControl'] = head['CacheControl']
+        if current == desired:
+            return False
+
+        client.copy_object(
+            Bucket=bucket.name,
+            Key=key,
+            CopySource={'Bucket': bucket.name, 'Key': key},
+            MetadataDirective='REPLACE',
+            **desired,
+        )
+        return True
+
+    @api.model
+    def _repair_keys(self, env, batch, mimetypes_by_key, slot=None):
+        """Repair one batch of ``(from_id, store_fname)`` rows using env's cursor.
+
+        Returns ``(fixed, failures)``.
+        """
+        fixed = 0
+        failures = []
+        for from_id, store_fname in batch:
+            key = store_fname[len(S3_MARKER):]
+            if slot is not None:
+                env['ir.attachment']._report_repair_progress(slot, from_id, key)
+            try:
+                fixed += bool(env['ir.attachment']._repair_s3_object_metadata(
+                    key, mimetypes_by_key.get(key)))
+            except Exception:
+                _logger.exception("Failed to repair metadata for s3 key %s", key)
+                failures.append((from_id, repr(sys.exc_info()[1])))
+        return fixed, failures
+
+    @api.model
+    def _repair_chunk_worker(self, dbname, uid, context, batch, mimetypes_by_key, slot):
+        # Its own cursor, like the sync workers: progress reporting writes to
+        # ir.config_parameter, and a psycopg2 cursor is not shareable between
+        # threads.
+        with db_connect(dbname).cursor() as cr:
+            env = api.Environment(cr, uid, context)
+            result = env['ir.attachment']._repair_keys(env, batch, mimetypes_by_key, slot=slot)
+            cr.commit()
+        return result
+
+    @api.model
+    def _report_repair_progress(self, slot, from_id, key):
+        icp = self.env['ir.config_parameter'].sudo()
+        icp.set_param(f's3_filestore.repair.slot_{slot}.file_id', str(from_id))
+        icp.set_param(f's3_filestore.repair.slot_{slot}.file_name', key)
+        icp.set_param(f's3_filestore.repair.slot_{slot}.store_fname', S3_MARKER + key)
+        icp.set_param(f's3_filestore.repair.slot_{slot}.file_size', '0')
+
+    @api.model
+    def _cron_repair_s3_metadata(self, batch_size=100, time_budget=None, cpu_budget=None):
+        icp = self.env['ir.config_parameter'].sudo()
+        try:
+            self._check_s3_access_allowed(_("repairing"))
+        except UserError as e:
+            icp.set_param('s3_filestore.repair_state', 'blocked')
+            icp.set_param('s3_filestore.repair_last_error', str(e))
+            self._clear_sync_progress_slots('s3_filestore.repair')
+            return
+        if self._storage() != 's3':
+            icp.set_param('s3_filestore.repair_state', 'idle')
+            self._clear_sync_progress_slots('s3_filestore.repair')
+            return
+
+        was_running = icp.get_param('s3_filestore.repair_state') == 'running'
+        icp.set_param('s3_filestore.repair_state', 'running')
+        if not was_running:
+            icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
+        start = time.time()
+        if time_budget is None:
+            time_budget = self._get_cron_time_budget()
+        if cpu_budget is None:
+            cpu_budget = self._get_cron_cpu_budget()
+        cpu_start = self._get_process_cpu_time()
+        concurrency = self._get_sync_concurrency()
+        last_id = int(icp.get_param('s3_filestore.repair_last_id', '0') or '0')
+
+        while True:
+            batch = self._get_repair_batch(last_id, batch_size)
+            if not batch:
+                icp.set_param('s3_filestore.repair_state', 'done')
+                icp.set_param('s3_filestore.repair_finished_at', fields.Datetime.now())
+                # Next run starts over: a repeat pass is the point of the action.
+                icp.set_param('s3_filestore.repair_last_id', '0')
+                self._clear_sync_progress_slots('s3_filestore.repair')
+                break
+
+            keys = [fname[len(S3_MARKER):] for _from_id, fname in batch]
+            mimetypes_by_key = self._get_s3_declared_mimetypes(keys)
+
+            if concurrency <= 1:
+                results = [self._repair_keys(self.env, batch, mimetypes_by_key, slot=0)]
+            else:
+                chunks_by_slot = [(i, batch[i::concurrency]) for i in range(concurrency)]
+                chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
+                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+                with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
+                    results = list(executor.map(
+                        lambda item: self._repair_chunk_worker(
+                            dbname, uid, context, item[1], mimetypes_by_key, item[0]),
+                        chunks_by_slot))
+
+            fixed = sum(chunk_fixed for chunk_fixed, _f in results)
+            failures = [f for _c, chunk_failures in results for f in chunk_failures]
+            self._register_sync_failures(
+                icp, failures, 's3_filestore.repair_failed_count', 's3_filestore.repair_last_error')
+            icp.set_param(
+                's3_filestore.repair_checked_count',
+                str(int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0') + len(batch)))
+            icp.set_param(
+                's3_filestore.repair_fixed_count',
+                str(int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0') + fixed))
+            last_id = max(from_id for from_id, _fname in batch)
+            icp.set_param('s3_filestore.repair_last_id', str(last_id))
+            self.env.cr.commit()
+
+            if time.time() - start > time_budget or (
+                cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+            ):
+                self._clear_sync_progress_slots('s3_filestore.repair')
+                self.env.cr.commit()
+                self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+                return
+
+    @api.model
+    def trigger_s3_metadata_repair(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        self._check_s3_access_allowed(_("repairing"))
+        if self._storage() != 's3':
+            raise UserError(_(
+                "Metadata repair only applies while attachments are stored on S3. "
+                "Change the 'ir_attachment.location' system parameter first."))
+        icp = self.env['ir.config_parameter'].sudo()
+        if icp.get_param('s3_filestore.repair_state') == 'running' and not self._is_sync_stale(
+                's3_filestore.repair_started_at'):
+            return {'already_running': True}
+        icp.set_param('s3_filestore.repair_state', 'running')
+        icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
+        icp.set_param('s3_filestore.repair_failed_count', '0')
+        icp.set_param('s3_filestore.repair_last_error', '')
+        icp.set_param('s3_filestore.repair_checked_count', '0')
+        icp.set_param('s3_filestore.repair_fixed_count', '0')
+        icp.set_param('s3_filestore.repair_last_id', '0')
+        self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+        return {'already_running': False}
+
+    @api.model
     def _refresh_s3_stats(self):
         """Recompute the dashboard counts in a single sequential pass over
         ir_attachment and cache them in ir.config_parameter.
@@ -588,6 +944,14 @@ class IrAttachment(models.Model):
             'sync_back_failed_count': int(icp.get_param('s3_filestore.sync_back_failed_count', '0') or '0'),
             'sync_back_last_error': icp.get_param('s3_filestore.sync_back_last_error', ''),
             'sync_back_active_files': self._get_active_sync_files('s3_filestore.sync_back'),
+            'repair_state': icp.get_param('s3_filestore.repair_state', 'idle'),
+            'repair_started_at': icp.get_param('s3_filestore.repair_started_at') or False,
+            'repair_finished_at': icp.get_param('s3_filestore.repair_finished_at') or False,
+            'repair_failed_count': int(icp.get_param('s3_filestore.repair_failed_count', '0') or '0'),
+            'repair_last_error': icp.get_param('s3_filestore.repair_last_error', ''),
+            'repair_checked_count': int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0'),
+            'repair_fixed_count': int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0'),
+            'repair_active_files': self._get_active_sync_files('s3_filestore.repair'),
         }
 
     @api.model
@@ -646,6 +1010,96 @@ class IrAttachment(models.Model):
         return self._get_s3_key_prefix() + checksum[:2] + '/' + checksum
 
     @api.model
+    def _get_s3_declared_mimetypes(self, keys):
+        """``{key: mimetype}`` for the keys Odoo has a usable mimetype for.
+
+        Looked up by ``store_fname`` rather than by checksum: ir_attachment is
+        indexed on store_fname (ir_attachment__store_fname_index) and not on
+        checksum, and _get_s3_key() is a pure function of the checksum so the
+        two are equivalent. Both core call sites have already put store_fname in
+        the DB by the time _file_write() runs -- _set_attachment_data() flushes
+        it explicitly, and create() writes the rows first -- and going through
+        the ORM flushes anything still pending anyway, which raw SQL would miss.
+
+        One key can back several attachments (content-addressed dedup) and they
+        need not agree, so aggregate and take the most common answer. The count
+        is done in SQL: a popular key (a default avatar, say) can have thousands
+        of rows and none of them need to be read.
+        """
+        by_fname = defaultdict(dict)
+        for store_fname, mimetype, count in self.sudo()._read_group(
+            [('store_fname', 'in', [S3_MARKER + key for key in keys]),
+             ('mimetype', 'not in', [False, '', GENERIC_MIMETYPE])],
+            groupby=['store_fname', 'mimetype'],
+            aggregates=['__count'],
+        ):
+            by_fname[store_fname][mimetype] = count
+        return {
+            store_fname[len(S3_MARKER):]: max(sorted(counts), key=counts.get)
+            for store_fname, counts in by_fname.items()
+        }
+
+    @api.model
+    def _get_s3_declared_mimetype(self, key):
+        """The mimetype Odoo itself serves for the object at ``key``, or None."""
+        return self._get_s3_declared_mimetypes([key]).get(key)
+
+    @api.model
+    def _get_s3_content_type(self, bin_value, key):
+        """Content-Type to store on the object at ``key``.
+
+        The declared mimetype wins unconditionally when there is one. It is
+        strictly better information than a sniff -- core's _compute_mimetype()
+        resolves explicit mimetype, then the filename extension, and only then
+        falls back to sniffing -- and guess_mimetype() answers text/plain for
+        every text format it cannot fingerprint: CSS, JS, SCSS, and any SVG that
+        does not literally start with '<' (a UTF-8 BOM or a leading newline is
+        enough to lose it).
+
+        Deferring to the DB also preserves core's _check_contents() neutering,
+        which forces text/plain on xml/html-like uploads from users without
+        ir.ui.view write access. "Upgrading" such a row back to image/svg+xml
+        because the bytes sniff that way would re-enable stored script on the
+        bucket's origin.
+        """
+        return (
+            self._get_s3_declared_mimetype(key)
+            or guess_mimetype(bin_value)
+            or GENERIC_MIMETYPE
+        )
+
+    @api.model
+    def _get_object_cache_control(self):
+        """The Cache-Control to store on objects, or '' to store none.
+
+        Set the parameter to ``none`` to store none: ir.config_parameter
+        deletes a parameter set to an empty string, which would just restore
+        the default here.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        value = icp.get_param('s3_filestore.object_cache_control', DEFAULT_OBJECT_CACHE_CONTROL)
+        value = (value or '').strip()
+        return '' if value.lower() == 'none' else value
+
+    @api.model
+    def _get_s3_object_metadata(self, content_type, checksum=None):
+        """put()/copy_object() kwargs for the object holding ``checksum``.
+
+        Only content-derived facts go in Metadata. A key is shared by every
+        attachment with the same bytes, and those rows can carry different
+        names, so anything per-attachment (id, filename) would be wrong for all
+        but one of them. The download filename is applied per request instead,
+        via ResponseContentDisposition on the presigned URL.
+        """
+        metadata = {'odoo-mimetype': content_type}
+        if checksum:
+            metadata['checksum'] = checksum
+        kwargs = {'ContentType': content_type, 'Metadata': metadata}
+        if cache_control := self._get_object_cache_control():
+            kwargs['CacheControl'] = cache_control
+        return kwargs
+
+    @api.model
     def _get_path(self, bin_data, sha):
         # Core precomputes store_fname from _get_path() before calling
         # _file_write() and ignores _file_write()'s return value, so the S3
@@ -666,12 +1120,14 @@ class IrAttachment(models.Model):
         assert isinstance(self, IrAttachment)
         key = self._get_s3_key(checksum)
         bucket = self._get_s3_bucket()
-        # Sniffed from the actual bytes being written, not self.mimetype:
-        # this method is @api.model and can be called with self bound to a
-        # multi-record recordset sharing one checksum, so self.mimetype
-        # would risk an ensure_one() failure. R2/S3 objects with no
-        # Content-Type can't be sniffed back for text formats like SVG.
-        bucket.Object(key).put(Body=bin_value, ContentType=guess_mimetype(bin_value))
+        # Resolved by key rather than read off self.mimetype: this method is
+        # @api.model and core calls it with self bound to a multi-record (or
+        # empty) recordset, so self.mimetype would risk an ensure_one()
+        # failure. R2/S3 objects with no Content-Type can't be sniffed back for
+        # text formats like SVG, so it has to be set here.
+        content_type = self._get_s3_content_type(bin_value, key)
+        bucket.Object(key).put(
+            Body=bin_value, **self._get_s3_object_metadata(content_type, checksum))
         return S3_MARKER + key
 
     @api.model
@@ -714,6 +1170,25 @@ class IrAttachment(models.Model):
 
         cr.commit()
 
+    def _s3_data_stream(self):
+        """Stream the S3 object's bytes through Odoo instead of redirecting."""
+        self.ensure_one()
+        try:
+            bin_data = self._file_read(self.store_fname)
+        except ClientError:
+            raise NotFound()
+        stream = Stream(
+            mimetype=self.mimetype,
+            download_name=self.name,
+            etag=self.checksum,
+            public=self.public,
+        )
+        stream.type = 'data'
+        stream.data = bin_data
+        stream.last_modified = self.write_date
+        stream.size = len(bin_data)
+        return stream
+
     def _to_http_stream(self):
         self.ensure_one()
         if not self.store_fname or not self.store_fname.startswith(S3_MARKER):
@@ -721,6 +1196,15 @@ class IrAttachment(models.Model):
 
         assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
+
+        if (
+            self.env.context.get('s3_filestore_force_local')
+            and self.mimetype not in _PASSTHROUGH_IMAGE_MIMETYPES
+        ):
+            # ir.binary._get_image_stream_from() asked for real bytes because a
+            # resize was requested; core gives up on resizing url streams, so a
+            # redirect here would silently serve the full-size original.
+            return self._s3_data_stream()
 
         if (
             self.res_model == 'ir.ui.view' and not self.res_id
@@ -735,54 +1219,35 @@ class IrAttachment(models.Model):
             # editor images share the same res_model/res_id shape but are
             # not bundles, so they're excluded by mimetype and take the
             # public-URL/presigned branches below instead.
-            try:
-                bin_data = self._file_read(self.store_fname)
-            except ClientError:
-                raise NotFound()
-            stream = Stream(
-                mimetype=self.mimetype,
-                download_name=self.name,
-                etag=self.checksum,
-                public=self.public,
-            )
-            stream.type = 'data'
-            stream.data = bin_data
-            stream.last_modified = self.write_date
-            stream.size = len(bin_data)
-            return stream
+            return self._s3_data_stream()
 
-        if self.public:
-            public_url = self._get_s3_public_url(key)
-            if public_url:
-                stream = Stream(
-                    mimetype=self.mimetype,
-                    download_name=self.name,
-                    etag=self.checksum,
-                    public=self.public,
-                )
-                stream.type = 'url'
-                stream.max_age = STATIC_CACHE_LONG
-                stream.url = public_url
-                return stream
+        # Lets get_response() re-sign with a Content-Disposition once it knows
+        # whether the caller asked for a download; the URL picked below is the
+        # inline one.
+        presign = lambda **params: self._get_s3_presigned_url(key, **params)
 
-        bucket = self._get_s3_bucket()
-        try:
-            url = bucket.meta.client.generate_presigned_url(
-                'get_object',
-                Params={'Bucket': bucket.name, 'Key': key},
-                ExpiresIn=300,
-            )
-        except ClientError:
-            _logger.info("_to_http_stream generating presigned url for s3 key %s", key, exc_info=True)
-            raise NotFound()
-
-        stream = Stream(
+        stream = S3RedirectStream(
             mimetype=self.mimetype,
             download_name=self.name,
             etag=self.checksum,
             public=self.public,
         )
         stream.type = 'url'
-        stream.max_age = 300
-        stream.url = url
+        stream.presign = presign
+
+        if self.public:
+            public_url = self._get_s3_public_url(key)
+            if public_url:
+                stream.max_age = self._get_s3_redirect_max_age()
+                stream.url = public_url
+                return stream
+
+        try:
+            stream.url = presign()
+        except ClientError:
+            _logger.info("_to_http_stream generating presigned url for s3 key %s", key, exc_info=True)
+            raise NotFound()
+
+        stream.max_age = S3_PRESIGNED_MAX_AGE
+        stream.max_age_cap = S3_PRESIGNED_MAX_AGE
         return stream
