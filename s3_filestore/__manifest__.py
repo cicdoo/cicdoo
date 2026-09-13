@@ -3,9 +3,14 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical',
-    'version': '19.0.1.15.0',
+    'version': '19.0.1.17.0',
     'license': 'LGPL-3',
-    'depends': ['base'],
+    # html_editor for ir.qweb.field.image.load_remote_url/from_html, which
+    # models/ir_qweb_fields.py overrides so an editor save resolves a CDN URL
+    # back to its attachment instead of re-downloading it through Pillow. It is
+    # auto_install with only base/bus/web behind it, so this is not a real
+    # footprint change.
+    'depends': ['base', 'html_editor'],
     'external_dependencies': {
         'python': ['boto3'],
     },

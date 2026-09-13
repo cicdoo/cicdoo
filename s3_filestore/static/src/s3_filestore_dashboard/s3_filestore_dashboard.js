@@ -57,6 +57,17 @@ class S3FilestoreDashboard extends Component {
         await this.load();
     }
 
+    async onCheckConsistency() {
+        const result = await this.orm.call("ir.attachment", "trigger_s3_reconcile", []);
+        this.notification.add(
+            result.already_running
+                ? "A consistency check is already running."
+                : "Consistency check started in background — refresh to track progress.",
+            { type: result.already_running ? "warning" : "success" }
+        );
+        await this.load();
+    }
+
     async onRecomputeStats() {
         await this.orm.call("ir.attachment", "refresh_s3_stats_now", []);
         this.notification.add(

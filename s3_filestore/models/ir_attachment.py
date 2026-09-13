@@ -1,10 +1,12 @@
 import logging
+import re
 import resource
 import sys
 import time
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 import psycopg2
 from werkzeug.exceptions import NotFound
@@ -16,8 +18,9 @@ from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
 from odoo.http import STATIC_CACHE_LONG, Stream, request
 from odoo.sql_db import db_connect
-from odoo.tools import config, human_size
+from odoo.tools import config, human_size, split_every
 from odoo.tools.mimetypes import guess_mimetype
+from odoo.tools.sql import SQL
 
 _logger = logging.getLogger(__name__)
 
@@ -33,6 +36,16 @@ except ImportError:
 
 S3_MARKER = 's3://'
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
+# Keys per reconciliation merge window. ListObjects caps a request at 1000, so
+# this is ~10 requests per side per window.
+RECONCILE_BATCH_SIZE = 10000
+# Offending keys kept verbatim in the sample params. A counter alone is not
+# actionable: an admin who sees "789 missing" and nothing else has to write the
+# query the cron just ran.
+RECONCILE_SAMPLE_SIZE = 20
+# head_object confirmations per cron slice. Confirmation only runs on
+# candidates, which is nothing at all on a healthy database.
+RECONCILE_VERIFY_LIMIT = 1000
 _ASSET_BUNDLE_MIMETYPES = ('text/css', 'application/javascript')
 
 S3_PRESIGNED_EXPIRES_IN = 300
@@ -44,10 +57,6 @@ S3_PRESIGNED_MAX_AGE = S3_PRESIGNED_EXPIRES_IN - 10
 # clients on a stale content-addressed key. Requests that do carry unique= still
 # get STATIC_CACHE_LONG + immutable from the controller kwargs.
 DEFAULT_PUBLIC_REDIRECT_MAX_AGE = 300
-# ImageProcess leaves these untouched (odoo/tools/image.py: self.image = False
-# for SVG and WEBP, and image_quality() then returns self.source verbatim), so
-# downloading them from S3 in order to "resize" them is pure waste.
-_PASSTHROUGH_IMAGE_MIMETYPES = ('image/svg+xml', 'image/webp')
 
 # The generic mimetype core falls back to when it has nothing better; carries no
 # information, so never let it outrank a sniff.
@@ -68,6 +77,9 @@ _UNINFORMATIVE_MIMETYPES = frozenset((GENERIC_MIMETYPE, 'text/plain'))
 # shared cache can only replay a stored response to someone already holding the
 # same signed URL.
 DEFAULT_OBJECT_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+# An S3 key as _get_s3_key() builds it, minus the configurable prefix: the
+# first two characters of the sha1 as a shard, then the sha1 itself.
+_S3_KEY_RE = re.compile(r'^[0-9a-f]{2}/[0-9a-f]{40}$')
 
 
 def _s3_error_code(exc):
@@ -180,6 +192,29 @@ class S3RedirectStream(Stream):
 class IrAttachment(models.Model):
     _inherit = 'ir.attachment'
 
+    # Context every relocation runs under. Moving bytes between storages is not
+    # a content change and must not look like one.
+    #
+    # write({'raw': ...}) goes through core's _set_attachment_data(), whose
+    # _get_datas_related_values() always puts `checksum` in the write vals --
+    # even when the value is byte-identical -- so the ORM marks checksum
+    # modified. documents.document.checksum is related to it, and that model's
+    # stored, attachment-backed `thumbnail` @api.depends on checksum, so every
+    # synced attachment backing a document forced a thumbnail recompute. For
+    # application/pdf and image/webp that recompute assigns a falsy value, and a
+    # falsy write to an attachment=True Binary reaches atts.unlink(): computing
+    # a thumbnail deletes ir_attachment rows. Those deletes land outside the
+    # worker's own id stripe, so two workers can hit the same row, and under
+    # Odoo's REPEATABLE READ cursors that is precisely
+    # "could not serialize access due to concurrent update".
+    #
+    # no_document is core documents' own escape hatch for exactly this
+    # (ee/documents/models/documents_document.py), and it removes the thumbnail
+    # churn and the redundant _index() CPU along with the deletes.
+    # tracking_disable keeps a storage move out of every chatter it would
+    # otherwise post to.
+    _SYNC_CONTEXT = {'no_document': True, 'tracking_disable': True}
+
     @api.model
     def _storage(self):
         if self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
@@ -253,6 +288,51 @@ class IrAttachment(models.Model):
         if not base:
             return None
         return base.rstrip('/') + '/' + key
+
+    @api.model
+    def _find_by_s3_public_url(self, url):
+        """The attachment whose S3 object ``url`` addresses, or an empty recordset.
+
+        Matches only URLs under the configured ``s3_filestore.public_url`` base
+        whose path is a content-addressed key this module would have produced,
+        so an arbitrary remote URL still takes the normal download path.
+
+        sudo() because the rows this matters for are ``res_field``-backed binary
+        fields (website.logo, editor images), which the ORM hides by default --
+        and ir.attachment forces ``res_field = False`` into every search domain
+        unless it is given an explicit clause for it, hence the '|' below. This
+        grants no new visibility: the bytes are already served, unauthenticated,
+        at the very URL being resolved.
+        """
+        if not url:
+            return self.browse()
+        base = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.public_url')
+        if not base:
+            return self.browse()
+
+        base_split = urlsplit(base.rstrip('/'))
+        url_split = urlsplit(url)
+        if (url_split.scheme, url_split.netloc) != (base_split.scheme, base_split.netloc):
+            return self.browse()
+
+        path = url_split.path
+        base_path = base_split.path.rstrip('/')
+        if base_path:
+            if not path.startswith(base_path + '/'):
+                return self.browse()
+            path = path[len(base_path):]
+
+        key = path.lstrip('/')
+        prefix = self._get_s3_key_prefix()
+        if prefix and not key.startswith(prefix):
+            return self.browse()
+        if not _S3_KEY_RE.match(key[len(prefix):]):
+            return self.browse()
+
+        return self.sudo().search(
+            [('store_fname', '=', S3_MARKER + key),
+             '|', ('res_field', '=', False), ('res_field', '!=', False)],
+            limit=1)
 
     @api.model
     def _get_s3_redirect_max_age(self):
@@ -330,7 +410,17 @@ class IrAttachment(models.Model):
         bucket = self._get_s3_bucket()
         client = bucket.meta.client
         origins = set(self._get_s3_cors_origins())
-        required_expose = {'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'}
+        # Content-Type is what the website editor actually reads back:
+        # getFetchedMimetype() and isImageCorsProtected()
+        # (html_editor/static/src/utils/image.js) both issue
+        # fetch(src, {method: 'HEAD'}) and then read content-type off the
+        # response. With HEAD not allowed and Content-Type not exposed, the
+        # preflight is refused, mimetype detection fails for every S3-backed
+        # image, and isImageCorsProtected() answers true for all of them --
+        # which is what breaks canvas-based crop/shape/WebP conversion.
+        required_expose = {
+            'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'Content-Type'}
+        required_methods = {'GET', 'HEAD'}
 
         try:
             existing = client.get_bucket_cors(Bucket=bucket.name).get('CORSRules', [])
@@ -346,6 +436,11 @@ class IrAttachment(models.Model):
                 if '*' not in rule_origins:
                     rule_origins |= origins
                 rule['AllowedOrigins'] = sorted(rule_origins)
+                # Widen an existing GET-only rule rather than leaving it alone:
+                # a bucket configured by an older version of this module already
+                # has one, so only patching origins/headers would leave HEAD
+                # refused forever.
+                rule['AllowedMethods'] = sorted(methods | required_methods)
                 rule['ExposeHeaders'] = sorted(set(rule.get('ExposeHeaders', [])) | required_expose)
                 patched = True
             rules.append(rule)
@@ -359,7 +454,7 @@ class IrAttachment(models.Model):
                 )
                 return
             rules.append({
-                'AllowedMethods': ['GET'],
+                'AllowedMethods': sorted(required_methods),
                 'AllowedOrigins': sorted(origins),
                 'AllowedHeaders': ['*'],
                 'ExposeHeaders': sorted(required_expose),
@@ -372,13 +467,65 @@ class IrAttachment(models.Model):
             _logger.warning("Failed to configure CORS on S3 bucket %s", bucket.name, exc_info=True)
 
     @api.model
+    def _payload_not_empty_domain(self):
+        """``octet_length(db_datas) > 0`` as a domain leaf.
+
+        The ORM renders ``('db_datas', '!=', False)`` as ``db_datas IS NOT
+        NULL``, which an *empty* bytea satisfies -- that is what let zero-byte
+        rows match the pending domain forever.
+
+        ``('file_size', '>', 0)`` is not a sound substitute: file_size is a
+        stored column that can disagree with the payload it describes, so a row
+        with a stale non-zero file_size over an empty db_datas is still
+        selected, rewritten to nothing, and selected again. Test the payload
+        itself instead of a cached integer describing it.
+        """
+        return Domain.custom(
+            to_sql=lambda model, alias, query: SQL(
+                "octet_length(%s) > 0", SQL.identifier(alias, 'db_datas')),
+            predicate=lambda record: bool(record.db_datas),
+        )
+
+    @api.model
+    def _pending_s3_sql(self, alias):
+        """"Still to be moved to S3", as SQL, for one row of ``alias``.
+
+        The single definition shared by _get_storage_domain()'s s3 branch and
+        _refresh_s3_stats()'s classification pass. The dashboard and the sync
+        cron have to agree on what "pending" means, and the only way to
+        guarantee that is for there to be one definition of it. They had
+        already drifted: the domain rendered ('store_fname', '!=', False) as
+        ``store_fname NOT IN ('')``, which excludes the empty string, while
+        the stats SQL wrote ``store_fname IS NOT NULL``, which keeps it.
+
+        The sharing goes domain-from-SQL rather than the reverse because the
+        stats query cannot afford the ORM: it classifies every binary row in
+        one sequential scan.
+
+        ``octet_length(...) > 0`` already implies NOT NULL, so a separate
+        db_datas emptiness leaf is subsumed. The store_fname branch
+        deliberately carries no readability guard: whether the local file
+        behind a pointer still exists is a property of the disk, not of a
+        column, so SQL cannot test it. That case is caught at sync time by
+        _unreadable_payload_error() instead, which leaves the row alone rather
+        than overwriting the pointer with nothing.
+        """
+        return SQL(
+            "(octet_length(%(datas)s) > 0 OR (%(fname)s IS NOT NULL AND %(fname)s <> ''"
+            " AND %(fname)s NOT LIKE %(marker)s))",
+            datas=SQL.identifier(alias, 'db_datas'),
+            fname=SQL.identifier(alias, 'store_fname'),
+            marker=S3_MARKER + '%',
+        )
+
+    @api.model
     def _get_storage_domain(self):
         if self._storage() == 's3':
-            return [
-                '|',
-                '&', ('db_datas', '!=', False), ('file_size', '>', 0),
-                '&', ('store_fname', '!=', False), ('store_fname', 'not like', 's3://%'),
-            ]
+            return Domain.custom(
+                to_sql=lambda model, alias, query: self._pending_s3_sql(alias),
+                predicate=lambda record: bool(record.db_datas) or bool(
+                    record.store_fname and not record.store_fname.startswith(S3_MARKER)),
+            )
         return super()._get_storage_domain()
 
     @api.model
@@ -394,6 +541,20 @@ class IrAttachment(models.Model):
             [('type', '=', 'binary'), ('store_fname', 'like', 's3://%')],
             ['|', ('res_field', '=', False), ('res_field', '!=', False)],
         ])
+
+    @api.model
+    def _exclude_ids(self, domain, excluded_ids):
+        """``domain`` narrowed to exclude ``excluded_ids``.
+
+        Rows that cannot converge are held out for the rest of the run so the
+        batch window moves past them, instead of re-selecting the same head of
+        the id range every pass. Deliberately per-run and never persisted: a row
+        whose payload becomes readable again -- a restored filestore, a
+        transient S3 outage -- is retried on the next run.
+        """
+        if not excluded_ids:
+            return domain
+        return Domain.AND([domain, Domain('id', 'not in', sorted(excluded_ids))])
 
     @api.model
     def _report_sync_progress(self, prefix, slot, attach):
@@ -430,63 +591,209 @@ class IrAttachment(models.Model):
         return active
 
     @api.model
-    def _sync_ids_to_s3(self, env, ids, on_progress=None):
-        """Migrate the given attachment ids to S3 using env's cursor.
+    def _unreadable_payload_error(self, attach, data):
+        """Why ``data`` must not be written back over ``attach``, or None.
 
-        Returns a list of (id, error) for the ones that failed.
+        An empty read of a row that claims to hold content is a filestore
+        integrity problem, not a result. Writing it back costs no bytes -- the
+        content was already unreadable -- but it destroys the diagnostic record.
+        Before the rewrite the row says "this attachment is file ab/ab7e67..,
+        9168 bytes": a dangling pointer naming exactly which file went missing,
+        matchable against a backup. After it, the row is an anonymous empty
+        attachment indistinguishable from a field that was never populated, its
+        checksum reset to the sha1 of empty. A filestore integrity problem is
+        silently converted into apparent normality.
+        """
+        if data:
+            return None
+        if attach.store_fname:
+            return (
+                "source payload is unreadable: store_fname %r claims %s bytes but read "
+                "empty; left untouched so the dangling pointer stays diagnosable"
+                % (attach.store_fname, attach.file_size))
+        if attach.file_size:
+            return (
+                "source payload is unreadable: file_size is %s but the payload read "
+                "empty; left untouched" % (attach.file_size,))
+        return None
+
+    @api.model
+    def _sync_ids(self, env, ids, on_progress=None, direction="to S3"):
+        """Relocate the given attachment ids using env's cursor.
+
+        Returns ``(failures, skipped_ids)``. ``failures`` is a list of
+        ``(id, error)``; ``skipped_ids`` are the rows deliberately left
+        untouched because their source could not be read. Skipped rows are
+        reported as failures too, but are handed back separately so the caller
+        can stop re-selecting them: they can never leave the pending set, and
+        re-reading them every pass is what turns a handful of broken rows into
+        a migration that never finishes.
+
+        A row that raises is left exactly as it was found: each attachment is
+        written inside its own savepoint, so a failed relocation cannot commit
+        a pointer to storage that was never written. It stays pending and is
+        retried, rather than becoming a permanent dangling reference.
         """
         failures = []
-        for attach in env['ir.attachment'].browse(ids):
+        skipped = []
+        attachments = env['ir.attachment'].with_context(
+            **self._SYNC_CONTEXT, s3_defer_delete=True)
+        for attach in attachments.browse(ids):
             if on_progress is not None:
                 on_progress(attach)
+            old_fname = attach.store_fname
             try:
-                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
+                data = attach.raw
+                error = self._unreadable_payload_error(attach, data)
+                if error:
+                    _logger.error("Not syncing attachment %s %s: %s", attach.id, direction, error)
+                    failures.append((attach.id, error))
+                    skipped.append(attach.id)
+                    continue
+                # One savepoint per attachment. Core writes store_fname --
+                # already carrying the s3:// marker from _get_path() -- and
+                # *flushes* it before it uploads, so between the flush and a
+                # failed put() the row already claims an object that does not
+                # exist, while the copy it used to name is on the GC
+                # checklist. The caller commits per chunk, which would make
+                # that claim permanent: this is how 789 attachments were lost.
+                #
+                # cr.savepoint()'s default flush=True is load-bearing, not
+                # incidental. The entry flush drains what is already pending
+                # so a rollback can only undo this attachment, and
+                # _FlushingSavepoint.rollback() runs cr.clear() ->
+                # Transaction.clear(), which invalidates the ORM cache for us
+                # -- an explicit invalidate_all() here would be redundant and
+                # would force an unrelated flush straight after a rollback.
+                #
+                # on_progress stays outside: its set_param writes are flushed
+                # before SAVEPOINT is issued, so the slot naming the row that
+                # failed survives the rollback.
+                with env.cr.savepoint():
+                    attach.write({'raw': data, 'mimetype': attach.mimetype})
+                self._reclaim_old_s3_object(env, old_fname, attach)
             except Exception:
-                _logger.exception("Failed to sync attachment %s to S3", attach.id)
+                _logger.exception("Failed to sync attachment %s %s", attach.id, direction)
                 failures.append((attach.id, repr(sys.exc_info()[1])))
-        return failures
+        return failures, skipped
+
+    @api.model
+    def _sync_ids_to_s3(self, env, ids, on_progress=None):
+        """Migrate the given attachment ids to S3. See _sync_ids()."""
+        return self._sync_ids(env, ids, on_progress=on_progress, direction="to S3")
 
     @api.model
     def _sync_ids_from_s3(self, env, ids, on_progress=None):
-        """Migrate the given attachment ids from S3 back to local disk using env's cursor.
+        """Migrate the given attachment ids back to local disk. See _sync_ids()."""
+        return self._sync_ids(env, ids, on_progress=on_progress, direction="back from S3")
 
-        Returns a list of (id, error) for the ones that failed.
+    @api.model
+    def _run_sync_chunk(self, dbname, uid, context, ids, slot, prefix, method):
+        """Relocate one chunk on its own connection. Returns ``(failures, skipped)``.
+
+        Each chunk needs its own cursor: a psycopg2 cursor is not shareable
+        between threads, and progress reporting writes to ir.config_parameter.
+
+        The commit is inside the try on purpose. Chunks are built by striping
+        ids, which makes their *input* sets disjoint but not their *write* sets
+        -- relocating attachment X can delete an unrelated attachment Y (the
+        thumbnail row of X's document), and Y may be another chunk's input or
+        another chunk's collateral delete. Nothing serialises access to Y, so
+        under REPEATABLE READ two chunks can collide, and the collision
+        surfaces at flush/commit time rather than at the write that caused it
+        -- outside the per-attachment try in _sync_ids(). Catching it here
+        turns it into retryable failures for this chunk instead of an exception
+        that escapes the worker and aborts the entire run.
+
+        Since _sync_ids() wraps each attachment in a savepoint, a collision
+        raised by the write itself is now recoverable there (ROLLBACK TO
+        SAVEPOINT clears the aborted state) and is recorded as a one-row
+        failure. What reaches this handler is the collision that surfaces at
+        flush or commit, outside any savepoint, which still takes the whole
+        chunk down.
         """
-        failures = []
-        for attach in env['ir.attachment'].browse(ids):
-            if on_progress is not None:
-                on_progress(attach)
-            try:
-                attach.write({'raw': attach.raw, 'mimetype': attach.mimetype})
-            except Exception:
-                _logger.exception("Failed to sync attachment %s back from S3", attach.id)
-                failures.append((attach.id, repr(sys.exc_info()[1])))
-        return failures
+        try:
+            with db_connect(dbname).cursor() as cr:
+                env = api.Environment(cr, uid, context)
+                on_progress = lambda attach: env['ir.attachment']._report_sync_progress(
+                    prefix, slot, attach)
+                failures, skipped = getattr(env['ir.attachment'], method)(
+                    env, ids, on_progress=on_progress)
+                cr.commit()
+        except psycopg2.errors.SerializationFailure as e:
+            # The chunk's transaction rolled back whole, so none of these ids
+            # moved; they stay pending and the next pass picks them up again.
+            _logger.warning(
+                "S3 filestore: sync slot %s hit a serialization failure, rolling back "
+                "its chunk of %d attachment(s); they stay pending and are retried",
+                slot, len(ids), exc_info=True)
+            return [(attach_id, repr(e)) for attach_id in ids], []
+        return failures, skipped
 
     @api.model
     def _sync_chunk_to_s3_worker(self, dbname, uid, context, ids, slot):
-        with db_connect(dbname).cursor() as cr:
-            env = api.Environment(cr, uid, context)
-            on_progress = lambda attach: env['ir.attachment']._report_sync_progress(
-                's3_filestore.sync', slot, attach)
-            failures = env['ir.attachment']._sync_ids_to_s3(env, ids, on_progress=on_progress)
-            cr.commit()
-        return failures
+        return self._run_sync_chunk(
+            dbname, uid, context, ids, slot, 's3_filestore.sync', '_sync_ids_to_s3')
 
     @api.model
     def _sync_chunk_from_s3_worker(self, dbname, uid, context, ids, slot):
-        with db_connect(dbname).cursor() as cr:
-            env = api.Environment(cr, uid, context)
-            on_progress = lambda attach: env['ir.attachment']._report_sync_progress(
-                's3_filestore.sync_back', slot, attach)
-            failures = env['ir.attachment']._sync_ids_from_s3(env, ids, on_progress=on_progress)
-            cr.commit()
-        return failures
+        return self._run_sync_chunk(
+            dbname, uid, context, ids, slot, 's3_filestore.sync_back', '_sync_ids_from_s3')
+
+    @api.model
+    def _dispatch_sync_chunks(self, pending_ids, concurrency, worker):
+        """Relocate one batch across ``concurrency`` chunks. Returns ``(failures, skipped)``.
+
+        Dispatches through submit()/exception() rather than
+        ``list(executor.map(...))``. map is materialised eagerly, so the first
+        worker exception re-raises out of list() and the surviving workers'
+        results are discarded -- even though each of them has already run its
+        own cr.commit() and made its writes durable. The run would end partially
+        applied with no record of what the siblings managed to do. Mirrors the
+        dispatch the metadata repair pass already uses.
+        """
+        chunks_by_slot = [(i, pending_ids[i::concurrency]) for i in range(concurrency)]
+        chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
+        dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+        with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
+            futures = [
+                (executor.submit(worker, dbname, uid, context, chunk, slot), slot, chunk)
+                for slot, chunk in chunks_by_slot
+            ]
+        # The with block's implicit shutdown(wait=True) already resolved every
+        # future, so .exception() below never blocks.
+        failures = []
+        skipped = []
+        for future, slot, chunk in futures:
+            exc = future.exception()
+            if exc is None:
+                chunk_failures, chunk_skipped = future.result()
+                failures.extend(chunk_failures)
+                skipped.extend(chunk_skipped)
+            else:
+                _logger.error(
+                    "S3 filestore: sync slot %s failed, its %d attachment(s) stay pending",
+                    slot, len(chunk), exc_info=exc)
+                failures.extend((attach_id, repr(exc)) for attach_id in chunk)
+        return failures, skipped
 
     @api.model
     def _get_sync_concurrency(self):
+        """How many chunks to relocate in parallel.
+
+        Defaults to 1. Chunks are striped by id, which makes their input sets
+        disjoint but not their write sets: relocating one attachment can cascade
+        into deletes on rows belonging to another chunk, and under REPEATABLE
+        READ that is a serialization failure. _SYNC_CONTEXT removes the cascade
+        this module was actually bitten by (documents thumbnails) and
+        _run_sync_chunk() turns a collision into a retry rather than an aborted
+        run, but the hazard class is not provably gone: any stored compute
+        depending on ir_attachment.checksum can reintroduce it. Raise
+        s3_filestore.sync_concurrency (ceiling 8) once it is verified against
+        the modules actually installed.
+        """
         icp = self.env['ir.config_parameter'].sudo()
-        concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '4') or '4')
+        concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '1') or '1')
         return max(1, min(concurrency, 8))
 
     @api.model
@@ -508,6 +815,20 @@ class IrAttachment(models.Model):
         self._register_sync_failures(icp, failures, count_param, last_error_param)
 
     @api.model
+    def _batch_made_progress(self, pending_ids, failures):
+        """Whether anything in this batch actually moved.
+
+        The _sync_batch_* helpers have no _exclude_ids window, so their
+        callers loop on this answer alone. Before _sync_ids() rolled a failed
+        row back, a failure still moved the row -- that was the bug -- so
+        "is anything pending?" terminated. Now it does not: a row that keeps
+        failing is selected again by the next call, and reporting work left
+        would spin forever. The crons do not use this; they step over failed
+        ids for the rest of the run instead.
+        """
+        return len({attach_id for attach_id, _error in failures}) < len(pending_ids)
+
+    @api.model
     def _sync_batch_to_s3(self, batch_size=100):
         """Migrate up to batch_size pending attachments to S3.
 
@@ -523,9 +844,9 @@ class IrAttachment(models.Model):
             icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
             return False
 
-        failures = self._sync_ids_to_s3(self.env, pending_ids)
+        failures, _skipped = self._sync_ids_to_s3(self.env, pending_ids)
         self._register_sync_failures(icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
-        return True
+        return self._batch_made_progress(pending_ids, failures)
 
     @api.model
     def _cron_sync_to_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
@@ -557,8 +878,12 @@ class IrAttachment(models.Model):
         concurrency = self._get_sync_concurrency()
 
         previous_pending_ids = None
+        skipped_ids = set()      # cannot converge; the source could not be read
+        deferred_ids = set()     # raised this run; retried on the next one
         while True:
-            pending_ids = self.search(self._get_pending_s3_domain(), limit=batch_size).ids
+            pending_ids = self.search(
+                self._exclude_ids(self._get_pending_s3_domain(), skipped_ids | deferred_ids),
+                limit=batch_size).ids
             if not pending_ids:
                 icp.set_param('s3_filestore.sync_state', 'done')
                 icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
@@ -566,26 +891,36 @@ class IrAttachment(models.Model):
                 break
 
             if previous_pending_ids is not None and set(pending_ids) == previous_pending_ids:
+                # A whole batch that did not shrink: nothing in it can converge.
+                # Record it and step over it for the rest of this run rather
+                # than ending here -- ir.attachment._order is id desc, so
+                # aborting would strand every attachment below these behind a
+                # handful of unconvergent rows, which is the shape of the
+                # original defect minus the infinite loop.
                 self._register_stuck_pending_as_failures(
                     icp, pending_ids, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
-                icp.set_param('s3_filestore.sync_state', 'done')
-                icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
-                self._clear_sync_progress_slots('s3_filestore.sync')
-                break
+                skipped_ids.update(pending_ids)
+                previous_pending_ids = None
+                continue
             previous_pending_ids = set(pending_ids)
 
             if concurrency <= 1:
                 on_progress = lambda attach: self._report_sync_progress('s3_filestore.sync', 0, attach)
-                failures = self._sync_ids_to_s3(self.env, pending_ids, on_progress=on_progress)
+                failures, skipped = self._sync_ids_to_s3(
+                    self.env, pending_ids, on_progress=on_progress)
             else:
-                chunks_by_slot = [(i, pending_ids[i::concurrency]) for i in range(concurrency)]
-                chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
-                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
-                with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
-                    results = list(executor.map(
-                        lambda item: self._sync_chunk_to_s3_worker(dbname, uid, context, item[1], item[0]),
-                        chunks_by_slot))
-                failures = [f for chunk_failures in results for f in chunk_failures]
+                failures, skipped = self._dispatch_sync_chunks(
+                    pending_ids, concurrency, self._sync_chunk_to_s3_worker)
+            skipped_ids.update(skipped)
+            # A failed row now stays pending, and _order is id desc, so it is
+            # the head of the very next search. The stuck-batch guard above
+            # cannot help while the batch still shrinks, so at a partial
+            # failure rate the run would re-attempt the same rows every pass
+            # -- during an outage each attempt is a timeout, spending the
+            # budget on rows that cannot move. Step over them for the rest of
+            # the run; _exclude_ids is per-run and never persisted, so a
+            # transient S3 outage is retried on the next tick.
+            deferred_ids.update(attach_id for attach_id, _error in failures)
 
             self._register_sync_failures(
                 icp, failures, 's3_filestore.sync_failed_count', 's3_filestore.sync_last_error')
@@ -594,12 +929,19 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget or (
                 cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
             ):
-                self._refresh_s3_stats()
+                # Everything this run owes is made durable first, so a failed
+                # stats refresh can only cost a stale dashboard number -- not
+                # the slot clearing, and not the self-trigger that resumes the
+                # run instead of waiting for the next 15-minute tick.
                 self._clear_sync_progress_slots('s3_filestore.sync')
-                self.env.cr.commit()
                 self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
+                self.env.cr.commit()
+                self._refresh_s3_stats_safe()
                 return
-        self._refresh_s3_stats()
+        # Same ordering on the way out: the break above queued done/finished_at
+        # and the slot clearing but did not commit them.
+        self.env.cr.commit()
+        self._refresh_s3_stats_safe()
 
     @api.model
     def _sync_batch_from_s3(self, batch_size=100):
@@ -616,10 +958,10 @@ class IrAttachment(models.Model):
             icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
             return False
 
-        failures = self._sync_ids_from_s3(self.env, pending_ids)
+        failures, _skipped = self._sync_ids_from_s3(self.env, pending_ids)
         self._register_sync_failures(
             icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
-        return True
+        return self._batch_made_progress(pending_ids, failures)
 
     @api.model
     def _cron_sync_from_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
@@ -649,8 +991,12 @@ class IrAttachment(models.Model):
         concurrency = self._get_sync_concurrency()
 
         previous_pending_ids = None
+        skipped_ids = set()      # cannot converge; the source could not be read
+        deferred_ids = set()     # raised this run; retried on the next one
         while True:
-            pending_ids = self.search(self._get_pending_local_domain(), limit=batch_size).ids
+            pending_ids = self.search(
+                self._exclude_ids(self._get_pending_local_domain(), skipped_ids | deferred_ids),
+                limit=batch_size).ids
             if not pending_ids:
                 icp.set_param('s3_filestore.sync_back_state', 'done')
                 icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
@@ -658,26 +1004,27 @@ class IrAttachment(models.Model):
                 break
 
             if previous_pending_ids is not None and set(pending_ids) == previous_pending_ids:
+                # See _cron_sync_to_s3(): step over a batch that cannot
+                # converge rather than stranding everything behind it.
                 self._register_stuck_pending_as_failures(
                     icp, pending_ids, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
-                icp.set_param('s3_filestore.sync_back_state', 'done')
-                icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
-                self._clear_sync_progress_slots('s3_filestore.sync_back')
-                break
+                skipped_ids.update(pending_ids)
+                previous_pending_ids = None
+                continue
             previous_pending_ids = set(pending_ids)
 
             if concurrency <= 1:
                 on_progress = lambda attach: self._report_sync_progress('s3_filestore.sync_back', 0, attach)
-                failures = self._sync_ids_from_s3(self.env, pending_ids, on_progress=on_progress)
+                failures, skipped = self._sync_ids_from_s3(
+                    self.env, pending_ids, on_progress=on_progress)
             else:
-                chunks_by_slot = [(i, pending_ids[i::concurrency]) for i in range(concurrency)]
-                chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
-                dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
-                with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
-                    results = list(executor.map(
-                        lambda item: self._sync_chunk_from_s3_worker(dbname, uid, context, item[1], item[0]),
-                        chunks_by_slot))
-                failures = [f for chunk_failures in results for f in chunk_failures]
+                failures, skipped = self._dispatch_sync_chunks(
+                    pending_ids, concurrency, self._sync_chunk_from_s3_worker)
+            skipped_ids.update(skipped)
+            # See _cron_sync_to_s3(): step over rows that raised for the rest
+            # of this run so a partial outage cannot spend the budget
+            # retrying them.
+            deferred_ids.update(attach_id for attach_id, _error in failures)
 
             self._register_sync_failures(
                 icp, failures, 's3_filestore.sync_back_failed_count', 's3_filestore.sync_back_last_error')
@@ -686,12 +1033,15 @@ class IrAttachment(models.Model):
             if time.time() - start > time_budget or (
                 cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
             ):
-                self._refresh_s3_stats()
+                # See _cron_sync_to_s3(): commit what the run owes, then let
+                # the stats refresh fail harmlessly if it is going to.
                 self._clear_sync_progress_slots('s3_filestore.sync_back')
-                self.env.cr.commit()
                 self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
+                self.env.cr.commit()
+                self._refresh_s3_stats_safe()
                 return
-        self._refresh_s3_stats()
+        self.env.cr.commit()
+        self._refresh_s3_stats_safe()
 
     @api.model
     def _get_repair_batch(self, last_id, batch_size):
@@ -784,10 +1134,17 @@ class IrAttachment(models.Model):
     def _repair_keys(self, env, batch, mimetypes_by_key, slot=None):
         """Repair one batch of ``(from_id, store_fname)`` rows using env's cursor.
 
-        Returns ``(fixed, skipped, failures)``.
+        Returns ``(fixed, skipped, missing, failures)``.
+
+        ``missing`` is counted apart from ``skipped``: a row whose object is
+        gone is a dangling pointer -- the data-loss condition the
+        reconciliation cron exists to find -- while ``skipped`` is the benign
+        "too large for a single-part copy". Folding the two together is why
+        this pass already detected the customer's loss and never reported it.
         """
         fixed = 0
         skipped = 0
+        missing = 0
         failures = []
         for from_id, store_fname in batch:
             key = store_fname[len(S3_MARKER):]
@@ -798,8 +1155,10 @@ class IrAttachment(models.Model):
                     key, mimetypes_by_key.get(key))
             except ClientError as e:
                 if _s3_error_code(e) in _S3_MISSING_ERROR_CODES:
-                    _logger.info("S3 metadata repair: object gone for key %s", key)
-                    skipped += 1
+                    _logger.warning(
+                        "S3 metadata repair: object gone for key %s (attachment %s)",
+                        key, from_id)
+                    missing += 1
                     continue
                 _logger.exception("Failed to repair metadata for s3 key %s", key)
                 failures.append((from_id, repr(sys.exc_info()[1])))
@@ -812,7 +1171,7 @@ class IrAttachment(models.Model):
                 fixed += 1
             elif result == 'skipped':
                 skipped += 1
-        return fixed, skipped, failures
+        return fixed, skipped, missing, failures
 
     @api.model
     def _repair_chunk_worker(self, dbname, uid, context, batch, mimetypes_by_key, slot):
@@ -899,11 +1258,12 @@ class IrAttachment(models.Model):
                             _logger.exception(
                                 "S3 metadata repair worker %s failed", slot, exc_info=exc)
                             results.append(
-                                (0, 0, [(from_id, repr(exc)) for from_id, _fname in chunk]))
+                                (0, 0, 0, [(from_id, repr(exc)) for from_id, _fname in chunk]))
 
-                fixed = sum(chunk_fixed for chunk_fixed, _s, _f in results)
-                skipped = sum(chunk_skipped for _c, chunk_skipped, _f in results)
-                failures = [f for _c, _s, chunk_failures in results for f in chunk_failures]
+                fixed = sum(chunk_fixed for chunk_fixed, _s, _m, _f in results)
+                skipped = sum(chunk_skipped for _c, chunk_skipped, _m, _f in results)
+                missing = sum(chunk_missing for _c, _s, chunk_missing, _f in results)
+                failures = [f for _c, _s, _m, chunk_failures in results for f in chunk_failures]
                 self._register_sync_failures(
                     icp, failures, 's3_filestore.repair_failed_count', 's3_filestore.repair_last_error')
                 icp.set_param(
@@ -915,6 +1275,9 @@ class IrAttachment(models.Model):
                 icp.set_param(
                     's3_filestore.repair_skipped_count',
                     str(int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0') + skipped))
+                icp.set_param(
+                    's3_filestore.repair_missing_count',
+                    str(int(icp.get_param('s3_filestore.repair_missing_count', '0') or '0') + missing))
                 last_id = max(from_id for from_id, _fname in batch)
                 icp.set_param('s3_filestore.repair_last_id', str(last_id))
                 self.env.cr.commit()
@@ -953,8 +1316,361 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.repair_checked_count', '0')
         icp.set_param('s3_filestore.repair_fixed_count', '0')
         icp.set_param('s3_filestore.repair_skipped_count', '0')
+        icp.set_param('s3_filestore.repair_missing_count', '0')
         icp.set_param('s3_filestore.repair_last_id', '0')
         self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+        return {'already_running': False}
+
+    # -- consistency reconciliation ---------------------------------------
+
+    @api.model
+    def _diff_key_windows(self, db_keys, s3_keys, prefix, db_exhausted, s3_exhausted):
+        """One window of the sorted merge between DB pointers and bucket keys.
+
+        ``db_keys`` and ``s3_keys`` are ascending, byte-ordered, and both are
+        full S3 keys with the ``s3://`` marker already stripped, so they
+        compare directly -- the prefix is part of both sides.
+
+        Returns ``(missing, orphans, out_of_prefix, boundary)``. Verdicts are
+        only emitted up to ``boundary``: past the last key of a page that is
+        still being fed, the other side has not been seen yet, and a key
+        beyond it would be reported purely for being late in the alphabet.
+        Everything past ``boundary`` is re-read in the next window.
+        ``boundary`` is None once both sides are exhausted, which is what ends
+        the pass.
+
+        Pure: no I/O, no cursor, no bucket. The merge is the part that has to
+        be right, so it is the part that is testable without mocks.
+        """
+        limits = []
+        if not db_exhausted:
+            limits.append(db_keys[-1] if db_keys else '')
+        if not s3_exhausted:
+            limits.append(s3_keys[-1] if s3_keys else '')
+        boundary = min(limits) if limits else None
+
+        def judgeable(key):
+            return boundary is None or key <= boundary
+
+        # A key_prefix that was changed after objects were written leaves rows
+        # pointing outside the current prefix. The listing is filtered by that
+        # prefix, so those keys can never match and would all be reported
+        # missing. They are a configuration fact, not a loss: count them apart
+        # and keep them out of the merge.
+        out_of_prefix = [key for key in db_keys if not key.startswith(prefix)]
+        db_in_prefix = [key for key in db_keys if key.startswith(prefix)]
+
+        missing = []
+        orphans = []
+        i = j = 0
+        while i < len(db_in_prefix) and j < len(s3_keys):
+            db_key, s3_key = db_in_prefix[i], s3_keys[j]
+            if db_key == s3_key:
+                i += 1
+                j += 1
+            elif db_key < s3_key:
+                if judgeable(db_key):
+                    missing.append(db_key)
+                i += 1
+            else:
+                if judgeable(s3_key):
+                    orphans.append(s3_key)
+                j += 1
+        missing.extend(key for key in db_in_prefix[i:] if judgeable(key))
+        orphans.extend(key for key in s3_keys[j:] if judgeable(key))
+        return missing, orphans, [k for k in out_of_prefix if judgeable(k)], boundary
+
+    @api.model
+    def _get_reconcile_db_keys(self, after_key, limit):
+        """Up to ``limit`` distinct S3 keys referenced by ir_attachment, byte-ordered.
+
+        COLLATE "C" is not optional. The merge against ListObjects is only
+        correct in byte order, and the database's default collation is not
+        byte order. glibc happens to agree for the current ``xx/<sha1>``
+        keyspace, which is exactly why dropping it would pass every test here
+        and then mis-pair every key the day someone sets a key_prefix with
+        punctuation in it.
+
+        No ``type = 'binary'`` filter, unlike _get_repair_batch(): any row
+        holding an s3:// pointer is a row that can lose its bytes.
+        """
+        self.env.cr.execute(SQL(
+            """
+            SELECT DISTINCT store_fname COLLATE "C" AS fname
+            FROM ir_attachment
+            WHERE store_fname LIKE %(marker)s
+              AND store_fname COLLATE "C" > %(after)s
+            ORDER BY fname
+            LIMIT %(limit)s
+            """,
+            marker=S3_MARKER + '%',
+            after=S3_MARKER + after_key,
+            limit=limit,
+        ))
+        return [row[0][len(S3_MARKER):] for row in self.env.cr.fetchall()]
+
+    @api.model
+    def _get_reconcile_s3_keys(self, after_key, limit):
+        """Up to ``limit`` bucket keys under the configured prefix, after ``after_key``.
+
+        bucket.objects is a ListObjects (v1) collection, so the resume kwarg
+        is Marker (exclusive), not StartAfter.
+        """
+        bucket = self._get_s3_bucket()
+        collection = bucket.objects.filter(Prefix=self._get_s3_key_prefix())
+        if after_key:
+            collection = collection.filter(Marker=after_key)
+        return [obj.key for obj in collection.limit(limit)]
+
+    @api.model
+    def _confirm_reconcile_missing(self, candidate_keys):
+        """``([(id, key, name, res_model, res_id)], errors)`` for keys really gone.
+
+        Two steps, because a set-diff of two snapshots taken minutes apart is
+        a list of suspects, not a verdict. The DB re-select drops keys whose
+        attachment was unlinked while the run was in flight -- its object is
+        legitimately gone too -- and supplies the ids the sample needs. The
+        head_object then drops keys whose object was written after the listing
+        had already passed them. Both sets are empty on a healthy database, so
+        confirmation costs nothing when nothing is wrong.
+        """
+        if not candidate_keys:
+            return [], []
+        rows = []
+        for chunk in split_every(self.env.cr.IN_MAX, candidate_keys):
+            self.env.cr.execute("""
+                SELECT min(id), store_fname, min(name), min(res_model), min(res_id)
+                FROM ir_attachment
+                WHERE store_fname IN %s
+                GROUP BY store_fname
+            """, [tuple(S3_MARKER + key for key in chunk)])
+            rows.extend(self.env.cr.fetchall())
+
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+        confirmed = []
+        errors = []
+        for attach_id, store_fname, name, res_model, res_id in rows:
+            key = store_fname[len(S3_MARKER):]
+            try:
+                client.head_object(Bucket=bucket.name, Key=key)
+            except ClientError as e:
+                if _s3_error_code(e) in _S3_MISSING_ERROR_CODES:
+                    confirmed.append((attach_id, key, name, res_model, res_id))
+                    continue
+                # Anything that is not a definite "not there" is an error, not
+                # a verdict. Reporting a transient 500 as data loss is how a
+                # checker stops being believed.
+                _logger.exception("S3 reconcile: could not verify key %s", key)
+                errors.append((attach_id, repr(e)))
+        return confirmed, errors
+
+    @api.model
+    def _confirm_reconcile_orphans(self, candidate_keys):
+        """Keys that still have no ir_attachment row referencing them.
+
+        Never deletes, and nothing in this module deletes on the strength of
+        this answer. Keys are the sha1 of their own content, so two databases
+        sharing a bucket share keys and a delete driven by one database's row
+        set would destroy the other's data; and an object written by a
+        transaction that has not committed yet is indistinguishable from an
+        orphan. Reporting is the whole feature.
+        """
+        if not candidate_keys:
+            return []
+        still_orphaned = set(candidate_keys)
+        for chunk in split_every(self.env.cr.IN_MAX, candidate_keys):
+            chunk = tuple(chunk)
+            self.env.cr.execute(
+                "SELECT DISTINCT store_fname FROM ir_attachment WHERE store_fname IN %s",
+                [tuple(S3_MARKER + key for key in chunk)])
+            for (store_fname,) in self.env.cr.fetchall():
+                still_orphaned.discard(store_fname[len(S3_MARKER):])
+        return [key for key in candidate_keys if key in still_orphaned]
+
+    @api.model
+    def _append_reconcile_sample(self, icp, param, lines):
+        """Keep the first RECONCILE_SAMPLE_SIZE offenders in ``param``."""
+        if not lines:
+            return
+        current = icp.get_param(param, '') or ''
+        kept = [line for line in current.split('\n') if line]
+        if len(kept) >= RECONCILE_SAMPLE_SIZE:
+            return
+        kept.extend(lines[:RECONCILE_SAMPLE_SIZE - len(kept)])
+        icp.set_param(param, '\n'.join(kept))
+
+    @api.model
+    def _bump_reconcile_count(self, icp, param, delta):
+        if not delta:
+            return
+        icp.set_param(param, str(int(icp.get_param(param, '0') or '0') + delta))
+
+    @api.model
+    def _cron_reconcile_s3(self, batch_size=None, time_budget=None, cpu_budget=None):
+        """Compare what the database claims against what the bucket holds.
+
+        Reports, and only reports: missing objects (a row points at an object
+        that is not there) and orphans (an object no row references). It never
+        deletes an orphan and never tries to repair a missing object -- there
+        is nothing to re-upload from, since db_datas was cleared when the
+        pointer was written, so the only recovery is a restore from backup.
+
+        Unlike _cron_repair_s3_metadata() this does *not* stop when
+        ir_attachment.location is no longer 's3'. During and after a sync-back
+        the s3:// pointers still exist and are still what can vanish, which is
+        exactly when an admin wants to know. It gates on a bucket being
+        configured instead.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        try:
+            # Read-only, so this is not required by _check_s3_access_allowed's
+            # own contract. But a neutralized copy's rows point at the
+            # *production* bucket it must not touch, so any number it produced
+            # would be a claim about a database it is not. A false alarm in
+            # the one feature whose job is to be believed is worse than no
+            # signal, so say so on the dashboard instead of going quiet.
+            self._check_s3_access_allowed(_("reconciling"))
+        except UserError as e:
+            icp.set_param('s3_filestore.reconcile_state', 'blocked')
+            icp.set_param('s3_filestore.reconcile_last_error', str(e))
+            return
+        try:
+            # Nothing to reconcile against, which is a configuration state
+            # rather than a problem -- and deliberately *not* a check on
+            # ir_attachment.location. See the docstring.
+            self._get_s3_bucket()
+        except UserError as e:
+            icp.set_param('s3_filestore.reconcile_state', 'idle')
+            icp.set_param('s3_filestore.reconcile_last_error', str(e))
+            return
+
+        was_running = icp.get_param('s3_filestore.reconcile_state') == 'running'
+        icp.set_param('s3_filestore.reconcile_state', 'running')
+        if not was_running:
+            icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
+        start = time.time()
+        if batch_size is None:
+            batch_size = int(icp.get_param(
+                's3_filestore.reconcile_batch_size', str(RECONCILE_BATCH_SIZE))
+                or RECONCILE_BATCH_SIZE)
+        # A window of zero would report both sides as never exhausted while
+        # reading nothing, so the cursor would never advance.
+        batch_size = max(1, batch_size)
+        if time_budget is None:
+            time_budget = self._get_cron_time_budget()
+        if cpu_budget is None:
+            cpu_budget = self._get_cron_cpu_budget()
+        cpu_start = self._get_process_cpu_time()
+
+        prefix = self._get_s3_key_prefix()
+        if not prefix:
+            _logger.warning(
+                "S3 reconcile: no s3_filestore.key_prefix is set, so every object in the "
+                "bucket is compared against this database's rows. If the bucket is shared "
+                "with another database, its objects will be reported as orphans.")
+        last_key = icp.get_param('s3_filestore.reconcile_last_key', '') or ''
+        verified = 0
+
+        try:
+            while True:
+                db_keys = self._get_reconcile_db_keys(last_key, batch_size)
+                s3_keys = self._get_reconcile_s3_keys(last_key, batch_size)
+                missing_candidates, orphan_candidates, out_of_prefix, boundary = (
+                    self._diff_key_windows(
+                        db_keys, s3_keys, prefix,
+                        len(db_keys) < batch_size, len(s3_keys) < batch_size))
+
+                headroom = max(0, RECONCILE_VERIFY_LIMIT - verified)
+                to_verify = missing_candidates[:headroom]
+                deferred = len(missing_candidates) - len(to_verify)
+                verified += len(to_verify)
+
+                confirmed_missing, errors = self._confirm_reconcile_missing(to_verify)
+                confirmed_orphans = self._confirm_reconcile_orphans(orphan_candidates)
+
+                self._bump_reconcile_count(
+                    icp, 's3_filestore.reconcile_checked_count', len(db_keys))
+                self._bump_reconcile_count(
+                    icp, 's3_filestore.reconcile_missing_count', len(confirmed_missing))
+                self._bump_reconcile_count(
+                    icp, 's3_filestore.reconcile_orphan_count', len(confirmed_orphans))
+                self._bump_reconcile_count(
+                    icp, 's3_filestore.reconcile_out_of_prefix_count', len(out_of_prefix))
+                self._bump_reconcile_count(
+                    icp, 's3_filestore.reconcile_failed_count', len(errors))
+
+                if confirmed_missing:
+                    # The customer's detection window was log retention, so an
+                    # ERROR line is what a log aggregator can actually alert on.
+                    _logger.error(
+                        "S3 reconcile: %d attachment(s) point at objects that are not in "
+                        "the bucket (ids: %s)", len(confirmed_missing),
+                        [row[0] for row in confirmed_missing[:RECONCILE_SAMPLE_SIZE]])
+                    self._append_reconcile_sample(
+                        icp, 's3_filestore.reconcile_missing_sample',
+                        ['%s %s,%s %s %s' % (attach_id, res_model or '-', res_id or '-',
+                                             name or '-', key)
+                         for attach_id, key, name, res_model, res_id in confirmed_missing])
+                if confirmed_orphans:
+                    self._append_reconcile_sample(
+                        icp, 's3_filestore.reconcile_orphan_sample', confirmed_orphans)
+                if errors:
+                    icp.set_param(
+                        's3_filestore.reconcile_last_error',
+                        '%s: %s' % (errors[-1][0], errors[-1][1]))
+                elif deferred:
+                    icp.set_param(
+                        's3_filestore.reconcile_last_error',
+                        "%d candidate(s) left unverified this slice (verify limit %d "
+                        "reached); they are re-checked on the next run"
+                        % (deferred, RECONCILE_VERIFY_LIMIT))
+
+                if boundary is None:
+                    icp.set_param('s3_filestore.reconcile_state', 'done')
+                    icp.set_param('s3_filestore.reconcile_finished_at', fields.Datetime.now())
+                    # Next run starts the pass over; a repeat pass is the point.
+                    icp.set_param('s3_filestore.reconcile_last_key', '')
+                    self.env.cr.commit()
+                    break
+
+                last_key = boundary
+                icp.set_param('s3_filestore.reconcile_last_key', last_key)
+                self.env.cr.commit()
+
+                if time.time() - start > time_budget or (
+                    cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+                ):
+                    self.env.ref('s3_filestore.ir_cron_reconcile_s3')._trigger()
+                    self.env.cr.commit()
+                    return
+        except Exception as e:
+            icp.set_param('s3_filestore.reconcile_state', 'failed')
+            icp.set_param('s3_filestore.reconcile_last_error', repr(e))
+            self.env.cr.commit()
+            raise
+
+    @api.model
+    def trigger_s3_reconcile(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
+        self._check_s3_access_allowed(_("reconciling"))
+        icp = self.env['ir.config_parameter'].sudo()
+        if icp.get_param('s3_filestore.reconcile_state') == 'running' and not self._is_sync_stale(
+                's3_filestore.reconcile_started_at'):
+            return {'already_running': True}
+        icp.set_param('s3_filestore.reconcile_state', 'running')
+        icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
+        icp.set_param('s3_filestore.reconcile_last_error', '')
+        icp.set_param('s3_filestore.reconcile_checked_count', '0')
+        icp.set_param('s3_filestore.reconcile_missing_count', '0')
+        icp.set_param('s3_filestore.reconcile_orphan_count', '0')
+        icp.set_param('s3_filestore.reconcile_out_of_prefix_count', '0')
+        icp.set_param('s3_filestore.reconcile_failed_count', '0')
+        icp.set_param('s3_filestore.reconcile_missing_sample', '')
+        icp.set_param('s3_filestore.reconcile_orphan_sample', '')
+        icp.set_param('s3_filestore.reconcile_last_key', '')
+        self.env.ref('s3_filestore.ir_cron_reconcile_s3')._trigger()
         return {'already_running': False}
 
     @api.model
@@ -965,32 +1681,100 @@ class IrAttachment(models.Model):
         Does not commit, so tests can call it directly on the test cursor
         (mirrors _sync_batch_to_s3). The dashboard (get_s3_sync_status) only
         ever reads the cache, so this is the only place that scans the table.
+
+        Every binary row falls in exactly one of synced/pending/empty, because
+        the CASE is ordered and exhaustive rather than three independent
+        FILTERs that merely happen to be nearly disjoint. That matters twice
+        over. It makes ``synced + pending + empty = total`` a property of the
+        query instead of a coincidence -- previously a half-migrated row
+        (an s3:// pointer *and* a payload still in db_datas) was counted in
+        both synced and pending. And the order has to put pending first,
+        matching _pending_s3_sql(), or such a row would read as synced on the
+        dashboard while _cron_sync_to_s3() kept selecting it forever: a 100%
+        progress bar over a cron that never finishes.
+
+        ``empty`` is the rows with no payload at all -- stale res_field image
+        variants, mostly. They can never be pending and can never become
+        synced, so folding them into total is what pinned a customer's
+        progress bar at 97.5% indefinitely, a gap indistinguishable at a
+        glance from real data loss. They are counted and published rather than
+        excluded, so that ``SELECT count(*) ... WHERE type = 'binary'`` still
+        matches the Total tile.
+
+        ``on_s3_count`` is deliberately separate from ``synced_count``: it
+        means "rows whose pointer is on S3", which is what sync-back would
+        have to pull down, and it is what feeds the "On S3" tile. The two
+        differ only for half-migrated rows.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        self.env.cr.execute("""
+        self.env.cr.execute(SQL(
+            """
             SELECT
-                count(*) FILTER (WHERE type = 'binary') AS total_count,
-                count(*) FILTER (WHERE type = 'binary' AND store_fname LIKE 's3://%') AS synced_count,
-                count(*) FILTER (
-                    WHERE type = 'binary' AND (
-                        (db_datas IS NOT NULL AND file_size > 0)
-                        OR (store_fname IS NOT NULL AND store_fname NOT LIKE 's3://%')
-                    )
-                ) AS pending_count
-            FROM ir_attachment
-        """)
-        total_count, synced_count, pending_count = self.env.cr.fetchone()
+                count(*) AS total_count,
+                count(*) FILTER (WHERE bucket = 'synced') AS synced_count,
+                count(*) FILTER (WHERE bucket = 'pending') AS pending_count,
+                count(*) FILTER (WHERE bucket = 'empty') AS empty_count,
+                count(*) FILTER (WHERE store_fname LIKE %(marker)s) AS on_s3_count
+            FROM (
+                SELECT store_fname,
+                       CASE
+                           WHEN %(pending)s THEN 'pending'
+                           WHEN store_fname LIKE %(marker)s THEN 'synced'
+                           ELSE 'empty'
+                       END AS bucket
+                FROM ir_attachment
+                WHERE type = 'binary'
+            ) AS classified
+            """,
+            pending=self._pending_s3_sql('ir_attachment'),
+            marker=S3_MARKER + '%',
+        ))
+        total_count, synced_count, pending_count, empty_count, on_s3_count = self.env.cr.fetchone()
+        # Read the storage *before* any set_param. Every set_param clears the
+        # 'stable' ormcache that backs get_param, so a _storage() call placed
+        # between two of them is a guaranteed miss: it flushes
+        # ir_config_parameter and re-reads it, once for database.is_neutralized
+        # and again for ir_attachment.location, twice over. Hoisting removes
+        # four needless round trips and keeps this method's writes to one
+        # uninterrupted run.
+        storage = self._storage()
         icp.set_param('s3_filestore.stats_total_count', str(total_count))
         icp.set_param('s3_filestore.stats_synced_count', str(synced_count))
-        icp.set_param('s3_filestore.stats_pending_count', str(pending_count if self._storage() == 's3' else 0))
+        icp.set_param('s3_filestore.stats_empty_count', str(empty_count))
+        icp.set_param('s3_filestore.stats_pending_count', str(pending_count if storage == 's3' else 0))
         icp.set_param(
             's3_filestore.stats_pending_local_count',
-            str(synced_count if self._storage() != 's3' else 0))
+            str(on_s3_count if storage != 's3' else 0))
         icp.set_param('s3_filestore.stats_computed_at', fields.Datetime.now())
 
     @api.model
+    def _refresh_s3_stats_safe(self):
+        """_refresh_s3_stats() that can never abort its caller.
+
+        The stats are a cache the dashboard reads; losing one refresh costs a
+        stale number until the next tick. The sync run around it is real work
+        whose per-batch bookkeeping is already committed, so a dashboard
+        counter must never be the thing that rolls it back -- that is how a
+        run that lost 789 attachments still reported sync_failed_count 0.
+
+        Callers must commit whatever else they owe *before* calling this:
+        cr.savepoint() flushes on entry, before it issues SAVEPOINT, so if
+        that entry flush is itself the colliding statement there is no
+        savepoint to roll back to and the transaction is left aborted.
+        """
+        try:
+            with self.env.cr.savepoint():
+                self._refresh_s3_stats()
+        except psycopg2.Error:
+            _logger.warning(
+                "S3 filestore: dashboard stats refresh failed, keeping the previous "
+                "values until the next refresh", exc_info=True)
+            return False
+        return True
+
+    @api.model
     def _cron_refresh_stats(self):
-        self._refresh_s3_stats()
+        self._refresh_s3_stats_safe()
         self.env.cr.commit()
 
     @api.model
@@ -1008,12 +1792,22 @@ class IrAttachment(models.Model):
         synced = int(icp.get_param('s3_filestore.stats_synced_count', '0') or '0')
         pending = int(icp.get_param('s3_filestore.stats_pending_count', '0') or '0')
         pending_local = int(icp.get_param('s3_filestore.stats_pending_local_count', '0') or '0')
+        empty = int(icp.get_param('s3_filestore.stats_empty_count', '0') or '0')
+        # Rows with no payload can never be pending and can never become
+        # synced, so they are not part of the work the bar is measuring.
+        # Dividing by total pinned a customer's bar at 97.5% forever over 712
+        # stale res_field image variants -- and a bar that cannot reach 100%
+        # is indistinguishable from one stalled by real data loss, which is
+        # what made the actual incident take days to find.
+        syncable = total - empty
         return {
             'total_count': total,
             'synced_count': synced,
             'pending_count': pending,
             'pending_local_count': pending_local,
-            'sync_progress': (synced / total * 100) if total else 0.0,
+            'empty_count': empty,
+            'syncable_count': syncable,
+            'sync_progress': (synced / syncable * 100) if syncable else 0.0,
             'storage_backend': self._storage(),
             'is_neutralized': bool(icp.get_param('database.is_neutralized')),
             'stats_computed_at': icp.get_param('s3_filestore.stats_computed_at') or False,
@@ -1037,7 +1831,25 @@ class IrAttachment(models.Model):
             'repair_checked_count': int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0'),
             'repair_fixed_count': int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0'),
             'repair_skipped_count': int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0'),
+            'repair_missing_count': int(icp.get_param('s3_filestore.repair_missing_count', '0') or '0'),
             'repair_active_files': self._get_active_sync_files('s3_filestore.repair'),
+            'reconcile_state': icp.get_param('s3_filestore.reconcile_state', 'idle'),
+            'reconcile_started_at': icp.get_param('s3_filestore.reconcile_started_at') or False,
+            'reconcile_finished_at': icp.get_param('s3_filestore.reconcile_finished_at') or False,
+            'reconcile_checked_count': int(
+                icp.get_param('s3_filestore.reconcile_checked_count', '0') or '0'),
+            'reconcile_missing_count': int(
+                icp.get_param('s3_filestore.reconcile_missing_count', '0') or '0'),
+            'reconcile_orphan_count': int(
+                icp.get_param('s3_filestore.reconcile_orphan_count', '0') or '0'),
+            'reconcile_out_of_prefix_count': int(
+                icp.get_param('s3_filestore.reconcile_out_of_prefix_count', '0') or '0'),
+            'reconcile_failed_count': int(
+                icp.get_param('s3_filestore.reconcile_failed_count', '0') or '0'),
+            'reconcile_missing_sample': icp.get_param('s3_filestore.reconcile_missing_sample', ''),
+            'reconcile_orphan_sample': icp.get_param('s3_filestore.reconcile_orphan_sample', ''),
+            'reconcile_last_error': icp.get_param('s3_filestore.reconcile_last_error', ''),
+            'reconcile_shared_bucket_risk': not self._get_s3_key_prefix(),
         }
 
     @api.model
@@ -1225,7 +2037,23 @@ class IrAttachment(models.Model):
                 "S3 filestore: skipped deleting attachment data on a neutralized database (key %s)",
                 fname[len(S3_MARKER):])
             return
+        if self.env.context.get('s3_defer_delete'):
+            # Core's _set_attachment_data() deletes the old copy *before* it
+            # writes the replacement. Everywhere else that ordering is
+            # harmless, because the old copy is a local file and
+            # _file_delete() only marks it for a GC pass that whitelists rows
+            # by store_fname. Here the old copy is the S3 object itself and
+            # the delete is immediate, so during a sync-back it destroys the
+            # only remaining copy while the replacement is still being
+            # written -- and a savepoint can restore the pointer but not the
+            # object. _sync_ids() reclaims it once the row is safely written.
+            return
 
+        self._delete_s3_object_if_unreferenced(fname)
+
+    @api.model
+    def _delete_s3_object_if_unreferenced(self, fname):
+        """Delete the object behind ``fname`` unless a row still points at it."""
         assert isinstance(self, IrAttachment)
         key = fname[len(S3_MARKER):]
         self.env.cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
@@ -1235,6 +2063,33 @@ class IrAttachment(models.Model):
                 bucket.Object(key).delete()
             except ClientError:
                 _logger.info("_file_delete deleting s3 key %s", key, exc_info=True)
+
+    @api.model
+    def _reclaim_old_s3_object(self, env, old_fname, attach):
+        """Delete the S3 object ``attach`` has just stopped pointing at.
+
+        The counterpart to the ``s3_defer_delete`` branch in _file_delete():
+        the delete core wanted to do before the write is done here instead,
+        after the write succeeded and its savepoint was released. Reads
+        store_fname back from the row rather than trusting the write, so a
+        sync that turned out to be a no-op reclaims nothing.
+        """
+        if not old_fname or not old_fname.startswith(S3_MARKER):
+            return
+        attach.invalidate_recordset(['store_fname'])
+        if attach.store_fname == old_fname:
+            return
+        try:
+            env['ir.attachment']._delete_s3_object_if_unreferenced(old_fname)
+        except Exception:
+            # Best effort, and deliberately not the caller's failure: the row
+            # is already written and committed, so reporting this as a sync
+            # failure would mark a migrated attachment as broken and defer it.
+            # An object left behind is a leak the reconciliation cron reports
+            # as an orphan, not data loss.
+            _logger.warning(
+                "S3 filestore: could not reclaim the old object %s after syncing "
+                "attachment %s", old_fname, attach.id, exc_info=True)
 
     @api.autovacuum
     def _gc_file_store(self):
@@ -1283,13 +2138,21 @@ class IrAttachment(models.Model):
         assert isinstance(self, IrAttachment)
         key = self.store_fname[len(S3_MARKER):]
 
-        if (
-            self.env.context.get('s3_filestore_force_local')
-            and self.mimetype not in _PASSTHROUGH_IMAGE_MIMETYPES
-        ):
+        if self.env.context.get('s3_filestore_force_local'):
             # ir.binary._get_image_stream_from() asked for real bytes because a
             # resize was requested; core gives up on resizing url streams, so a
             # redirect here would silently serve the full-size original.
+            #
+            # SVG and WebP were exempted here until this changed, because
+            # ImageProcess no-ops on both (odoo/tools/image.py sets
+            # self.image = False) so downloading them in order to "resize" them
+            # returns identical bytes. But the exemption meant /web/image never
+            # answered with SVG/WebP bytes from this origin, only a redirect,
+            # and the website editor identifies an image by the *path* of its
+            # URL. Off-origin it falls back to re-downloading through Pillow,
+            # which cannot read SVG; the failed read is then persisted as an
+            # empty field, which core serves as placeholder.png. One redundant
+            # GET is the cheaper half of that trade.
             return self._s3_data_stream()
 
         if (
