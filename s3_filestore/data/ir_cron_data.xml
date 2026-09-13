@@ -34,6 +34,25 @@
         <field name="nextcall">2100-01-01 00:00:00</field>
         <field name="active">True</field>
     </record>
+    <!-- Weekly and genuinely scheduled, unlike ir_cron_repair_s3_metadata
+         above: repair is a remediation an admin chooses to run, but the
+         failure this detects is silent by construction, so a reconciliation
+         that only runs when someone thinks to press a button detects nothing.
+         priority 10 keeps it behind the 15-minute sync crons; it is read-only
+         and budget-bounded, so a long pass just resumes on the next slice.
+         The first run is an hour out so installing or upgrading the module
+         does not immediately queue a full bucket walk in the same worker. -->
+    <record id="ir_cron_reconcile_s3" model="ir.cron">
+        <field name="name">S3 Filestore: reconcile database against bucket</field>
+        <field name="model_id" ref="base.model_ir_attachment"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_reconcile_s3()</field>
+        <field name="interval_number">7</field>
+        <field name="interval_type">days</field>
+        <field name="priority">10</field>
+        <field name="nextcall" eval="(DateTime.now() + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')"/>
+        <field name="active">True</field>
+    </record>
     <record id="ir_cron_refresh_stats" model="ir.cron">
         <field name="name">S3 Filestore: refresh dashboard stats</field>
         <field name="model_id" ref="base.model_ir_attachment"/>

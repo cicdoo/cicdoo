@@ -129,9 +129,43 @@ class TestS3Filestore(TransactionCase):
             assert CopySource == {'Bucket': Bucket, 'Key': Key}, CopySource
             record(Key, kwargs)
 
+        class _FakeObjectCollection:
+            """bucket.objects.filter(...) over the same dict the puts go into.
+
+            Snapshots on iteration rather than on construction, so a test can
+            write objects after building the collection, and sorts bytewise,
+            because that is what ListObjects guarantees and what the
+            reconciliation merge relies on.
+            """
+
+            def __init__(self, params=None, max_items=None):
+                self._params = dict(params or {})
+                self._max_items = max_items
+
+            def filter(self, **kwargs):
+                return _FakeObjectCollection({**self._params, **kwargs}, self._max_items)
+
+            def page_size(self, count):     # MaxKeys; the fake has no pages
+                return self
+
+            def limit(self, count):
+                return _FakeObjectCollection(self._params, count)
+
+            def __iter__(self):
+                prefix = self._params.get('Prefix') or ''
+                marker = self._params.get('Marker') or ''
+                keys = sorted(k for k in store if k.startswith(prefix) and k > marker)
+                if self._max_items is not None:
+                    keys = keys[:self._max_items]
+                for key in keys:
+                    yield SimpleNamespace(key=key, size=len(store[key] or b''))
+
         bucket = MagicMock()
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
+        bucket.objects = MagicMock()
+        bucket.objects.filter.side_effect = lambda **kw: _FakeObjectCollection(kw)
+        bucket.objects.all.side_effect = lambda: _FakeObjectCollection()
         bucket.content_types = content_types
         bucket.object_metadata = metadata
         bucket.meta.client.head_object.side_effect = fake_head_object
@@ -1243,6 +1277,128 @@ class TestS3Filestore(TransactionCase):
         att_good.invalidate_recordset()
         self.assertFalse(att_good.store_fname.startswith('s3://'))
 
+    def test_sync_ids_to_s3_leaves_a_failed_upload_pending(self):
+        """A failed upload must not leave a row claiming an object that is not there.
+
+        Core's _set_attachment_data() writes store_fname -- already carrying
+        the s3:// marker from _get_path() -- flushes it, marks the local copy
+        for GC, and only *then* uploads. Without a savepoint the caller's
+        cr.commit() makes that claim permanent even though the bytes were
+        never written, and the local copy it used to name is already
+        condemned. 789 attachments were lost exactly this way in production.
+        """
+        self._patch_bucket()
+        att_bad = self._create_local_attachment('bad', b'bad content')
+        att_good = self._create_local_attachment('good', b'good content')
+
+        bad_fname = att_bad.store_fname
+        bad_checksum = att_bad.checksum
+        self.assertFalse(bad_fname.startswith('s3://'))
+
+        Attachment = type(self.env['ir.attachment'])
+        original_file_write = Attachment._file_write
+
+        def fake_file_write(records, bin_value, checksum):
+            if bin_value == b'bad content':
+                raise ClientError({'Error': {'Code': 'InternalError'}}, 'PutObject')
+            return original_file_write(records, bin_value, checksum)
+
+        with patch.object(Attachment, '_file_write', autospec=True, side_effect=fake_file_write):
+            failures, skipped = self.env['ir.attachment']._sync_ids_to_s3(
+                self.env, [att_bad.id, att_good.id])
+
+        self.assertEqual([f[0] for f in failures], [att_bad.id])
+        # A write that raised is retryable, not a row to stop selecting.
+        self.assertEqual(skipped, [])
+
+        att_bad.invalidate_recordset()
+        self.assertEqual(att_bad.store_fname, bad_fname)
+        self.assertEqual(att_bad.checksum, bad_checksum)
+        # The bytes themselves, not just the column: this is what proves the
+        # local file survived the GC marking that core already did.
+        self.assertEqual(att_bad.raw, b'bad content')
+
+        Attachment_ = self.env['ir.attachment']
+        self.assertEqual(
+            Attachment_.search(Domain.AND([
+                Attachment_._get_pending_s3_domain(), [('id', '=', att_bad.id)]])),
+            att_bad,
+            "a row whose upload failed must stay pending so the next run retries it")
+
+        att_good.invalidate_recordset()
+        self.assertTrue(att_good.store_fname.startswith('s3://'))
+
+    def test_sync_ids_from_s3_leaves_the_s3_object_intact_when_the_local_write_fails(self):
+        """A failed sync-back must not have already destroyed the S3 object.
+
+        Core deletes the old file before writing the new one, so in this
+        direction _file_delete() drops the s3:// object while the only other
+        copy is the one still being written. A savepoint restores the
+        pointer but cannot un-delete the object, so the delete has to be
+        held back until the local write has actually succeeded.
+        """
+        bucket, store = self._patch_bucket()
+        att_bad = self.env['ir.attachment'].create({'name': 'bad', 'raw': b'bad content'})
+        att_good = self.env['ir.attachment'].create({'name': 'good', 'raw': b'good content'})
+        self.icp.set_param('ir_attachment.location', 'file')
+
+        bad_fname = att_bad.store_fname
+        bad_key = bad_fname[len('s3://'):]
+        good_key = att_good.store_fname[len('s3://'):]
+        self.assertIn(bad_key, store)
+
+        Attachment = type(self.env['ir.attachment'])
+        original_file_write = Attachment._file_write
+
+        def fake_file_write(records, bin_value, checksum):
+            if bin_value == b'bad content':
+                raise OSError("no space left on device")
+            return original_file_write(records, bin_value, checksum)
+
+        with patch.object(Attachment, '_file_write', autospec=True, side_effect=fake_file_write):
+            failures, skipped = self.env['ir.attachment']._sync_ids_from_s3(
+                self.env, [att_bad.id, att_good.id])
+
+        self.assertEqual([f[0] for f in failures], [att_bad.id])
+        self.assertEqual(skipped, [])
+
+        att_bad.invalidate_recordset()
+        self.assertEqual(att_bad.store_fname, bad_fname)
+        self.assertIn(bad_key, store, "the S3 object was deleted before the local write succeeded")
+        self.assertEqual(att_bad.raw, b'bad content')
+
+        # The mirror: a sync-back that *did* succeed must still reclaim its
+        # object, or holding the delete back would just leak every object.
+        att_good.invalidate_recordset()
+        self.assertFalse(att_good.store_fname.startswith('s3://'))
+        self.assertNotIn(good_key, store)
+
+    def test_sync_batch_to_s3_stops_when_nothing_moved(self):
+        """`while _sync_batch_to_s3(): pass` must terminate on a failing row.
+
+        These helpers have no _exclude_ids window, so a row that keeps
+        failing is re-selected by every call. Before the savepoint a failure
+        still moved the row, so reporting "work is pending" terminated;
+        now it would spin forever.
+        """
+        self._patch_bucket()
+        attach = self._create_local_attachment('bad', b'bad content')
+
+        Attachment = type(self.env['ir.attachment'])
+        domain = [('id', '=', attach.id)]
+
+        def fake_file_write(records, bin_value, checksum):
+            raise ClientError({'Error': {'Code': 'InternalError'}}, 'PutObject')
+
+        with patch.object(Attachment, '_get_pending_s3_domain', return_value=domain), \
+                patch.object(Attachment, '_file_write', autospec=True, side_effect=fake_file_write):
+            self.assertFalse(
+                self.env['ir.attachment']._sync_batch_to_s3(),
+                "a batch in which every row failed has made no progress")
+
+        attach.invalidate_recordset()
+        self.assertFalse(attach.store_fname.startswith('s3://'))
+
     def test_sync_ids_from_s3_registers_failure_on_client_error_instead_of_blanking(self):
         bucket, store = self._patch_bucket()
         attach = self.env['ir.attachment'].create({'name': 'flaky', 'raw': b'flaky content'})
@@ -1696,6 +1852,142 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(int(self.icp.get_param('s3_filestore.stats_synced_count')), synced_before + 1)
         self.assertTrue(self.icp.get_param('s3_filestore.stats_computed_at'))
 
+    def test_refresh_s3_stats_partitions_every_binary_row(self):
+        """Every binary row lands in exactly one of synced/pending/empty."""
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+
+        Attachment._refresh_s3_stats()
+        before = {
+            key: int(self.icp.get_param('s3_filestore.stats_%s_count' % key))
+            for key in ('total', 'synced', 'pending', 'empty')
+        }
+
+        self._create_local_attachment('local', b'local content')   # pending
+        Attachment.create({'name': 'synced', 'raw': b'on s3'})     # synced
+        self._create_local_attachment('empty', b'')                # empty
+
+        Attachment._refresh_s3_stats()
+        after = {
+            key: int(self.icp.get_param('s3_filestore.stats_%s_count' % key))
+            for key in ('total', 'synced', 'pending', 'empty')
+        }
+
+        self.assertEqual(after['total'] - before['total'], 3)
+        self.assertEqual(after['pending'] - before['pending'], 1)
+        self.assertEqual(after['synced'] - before['synced'], 1)
+        self.assertEqual(after['empty'] - before['empty'], 1)
+        # The invariants, on the absolute numbers rather than the deltas.
+        self.assertEqual(after['synced'] + after['pending'] + after['empty'], after['total'])
+
+        status = Attachment.get_s3_sync_status()
+        self.assertEqual(status['syncable_count'], status['total_count'] - status['empty_count'])
+        self.assertEqual(
+            status['synced_count'] + status['pending_count'], status['syncable_count'])
+
+    def test_sync_progress_reaches_100_with_payload_less_rows_present(self):
+        """The customer-visible bug: a bar stuck at 97.5% with nothing pending.
+
+        712 stale res_field image variants counted in total but unable to be
+        pending or synced left a permanent gap that looked exactly like the
+        real data loss happening alongside it.
+        """
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        self._create_local_attachment('empty', b'')
+
+        # Migrate everything that actually can be migrated.
+        scoped = Domain.AND([
+            Attachment._get_pending_s3_domain(),
+            [('id', '!=', 0)],
+        ])
+        with patch.object(type(Attachment), '_get_pending_s3_domain', return_value=scoped):
+            while Attachment._sync_batch_to_s3():
+                pass
+
+        Attachment._refresh_s3_stats()
+        status = Attachment.get_s3_sync_status()
+
+        self.assertEqual(status['pending_count'], 0)
+        self.assertGreater(status['empty_count'], 0)
+        self.assertLess(status['syncable_count'], status['total_count'])
+        self.assertEqual(status['sync_progress'], 100.0)
+
+    def test_refresh_s3_stats_counts_a_half_migrated_row_as_pending_not_synced(self):
+        """A row with both an s3:// pointer and a db payload is still pending.
+
+        It matches _pending_s3_sql(), so the cron keeps selecting it. If the
+        dashboard called it synced, the bar would read 100% over a cron that
+        never finishes -- so the CASE has to test pending first.
+        """
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+
+        Attachment._refresh_s3_stats()
+        before = {
+            key: int(self.icp.get_param('s3_filestore.stats_%s_count' % key))
+            for key in ('total', 'synced', 'pending')
+        }
+        on_s3_before = int(self.icp.get_param('s3_filestore.stats_pending_local_count'))
+
+        attach = Attachment.create({'name': 'half', 'raw': b'half migrated'})
+        self.assertTrue(attach.store_fname.startswith('s3://'))
+        # Leave the pointer in place but put a payload back in the row.
+        self.env.cr.execute(
+            "UPDATE ir_attachment SET db_datas = %s WHERE id = %s",
+            [psycopg2.Binary(b'half migrated'), attach.id])
+        attach.invalidate_recordset()
+
+        Attachment._refresh_s3_stats()
+        after = {
+            key: int(self.icp.get_param('s3_filestore.stats_%s_count' % key))
+            for key in ('total', 'synced', 'pending')
+        }
+
+        self.assertEqual(after['total'] - before['total'], 1)
+        self.assertEqual(after['pending'] - before['pending'], 1)
+        self.assertEqual(after['synced'] - before['synced'], 0)
+        self.assertIn(attach, Attachment.search(Attachment._get_pending_s3_domain()))
+
+        # Counted once in the partition, but still on S3 for the "On S3" tile.
+        self.icp.set_param('ir_attachment.location', 'file')
+        Attachment._refresh_s3_stats()
+        self.assertEqual(
+            int(self.icp.get_param('s3_filestore.stats_pending_local_count')) - on_s3_before, 1)
+
+    def test_stats_pending_count_matches_the_pending_domain(self):
+        """The dashboard's "Pending" and the cron's pending set are one number.
+
+        _refresh_s3_stats() cannot go through the ORM -- it classifies every
+        binary row in one pass -- so the predicate is shared as SQL instead.
+        This is the test that fails if someone edits one definition and not
+        the other.
+        """
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+
+        # One of each shape the predicate has to get right.
+        local = self._create_local_attachment('local', b'local content')
+        synced = Attachment.create({'name': 'synced', 'raw': b'on s3'})
+        empty = self._create_local_attachment('empty', b'')
+        stale = self._create_local_attachment('stale', b'')
+        self.env.cr.execute(
+            "UPDATE ir_attachment SET db_datas = ''::bytea, file_size = 9168 WHERE id = %s",
+            [stale.id])
+        stale.invalidate_recordset()
+
+        Attachment._refresh_s3_stats()
+        cached = int(self.icp.get_param('s3_filestore.stats_pending_count'))
+        live = Attachment.search_count(Attachment._get_pending_s3_domain())
+        self.assertEqual(cached, live)
+
+        # And the classification is the one intended, not merely self-consistent.
+        pending = Attachment.search(Attachment._get_pending_s3_domain())
+        self.assertIn(local, pending)
+        self.assertNotIn(synced, pending)
+        self.assertNotIn(empty, pending)
+        self.assertNotIn(stale, pending)
+
     def test_get_s3_sync_status_reads_cache_not_live_count(self):
         self.icp.set_param('s3_filestore.stats_total_count', '42')
         self.icp.set_param('s3_filestore.stats_synced_count', '10')
@@ -1722,6 +2014,84 @@ class TestS3Filestore(TransactionCase):
             self.env['ir.attachment'].refresh_s3_stats_now()
             mock_trigger.assert_called_once()
             mock_refresh.assert_not_called()
+
+    def test_refresh_stats_failure_does_not_abort_the_sync_cron(self):
+        """A dashboard counter must never discard a sync run's bookkeeping.
+
+        In production _refresh_s3_stats() hit a SerializationFailure and took
+        _cron_sync_to_s3() down with it, leaving the run's own state
+        uncommitted. Note this pins control flow, not recovery: an error
+        raised by a mock does not actually abort the PostgreSQL transaction,
+        so the ROLLBACK TO SAVEPOINT inside the wrapper is a no-op here.
+        """
+        self._patch_bucket()
+        att_bad = self._create_local_attachment('bad', b'bad content')
+        att_good = self._create_local_attachment('good', b'good content')
+
+        Attachment = type(self.env['ir.attachment'])
+        original_file_write = Attachment._file_write
+        # Scope the pending set to this test's own rows, but keep the real
+        # predicate so a synced row stops matching and the loop terminates.
+        domain = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [att_bad.id, att_good.id])],
+        ])
+
+        def fake_file_write(records, bin_value, checksum):
+            if bin_value == b'bad content':
+                raise ClientError({'Error': {'Code': 'InternalError'}}, 'PutObject')
+            return original_file_write(records, bin_value, checksum)
+
+        boom = psycopg2.errors.SerializationFailure(
+            "could not serialize access due to concurrent update")
+        with patch.object(Attachment, '_get_pending_s3_domain', return_value=domain), \
+                patch.object(Attachment, '_file_write', autospec=True, side_effect=fake_file_write), \
+                patch.object(Attachment, '_refresh_s3_stats', side_effect=boom) as mock_refresh, \
+                patch.object(self.env.cr, 'commit'):
+            # No assertRaises: an exception escaping here fails the test, which
+            # is the whole point.
+            self.env['ir.attachment']._cron_sync_to_s3()
+
+        mock_refresh.assert_called()
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_failed_count'), '1')
+        self.assertIn(str(att_bad.id), self.icp.get_param('s3_filestore.sync_last_error'))
+        self.assertEqual(self.icp.get_param('s3_filestore.sync_state'), 'done')
+
+        att_good.invalidate_recordset()
+        self.assertTrue(att_good.store_fname.startswith('s3://'))
+
+    def test_refresh_s3_stats_reads_storage_before_writing_any_param(self):
+        """_storage() must not run between this method's own set_param calls.
+
+        get_param is ormcached on 'stable' and every set_param clears that
+        cache, so a _storage() call placed mid-sequence flushes
+        ir_config_parameter and re-reads it -- interrupting a run of writes to
+        the very rows three crons contend for.
+        """
+        self._patch_bucket()
+        events = []
+
+        Attachment = type(self.env['ir.attachment'])
+        Icp = type(self.env['ir.config_parameter'])
+        original_storage = Attachment._storage
+        original_set_param = Icp.set_param
+
+        def fake_storage(records):
+            events.append('storage')
+            return original_storage(records)
+
+        def fake_set_param(records, key, value):
+            if key.startswith('s3_filestore.stats_'):
+                events.append('set_param')
+            return original_set_param(records, key, value)
+
+        with patch.object(Attachment, '_storage', autospec=True, side_effect=fake_storage), \
+                patch.object(Icp, 'set_param', autospec=True, side_effect=fake_set_param):
+            self.env['ir.attachment']._refresh_s3_stats()
+
+        self.assertIn('set_param', events)
+        self.assertEqual(events[0], 'storage')
+        self.assertEqual(events.count('storage'), 1, "the storage read must be hoisted and done once")
 
     def test_cron_sync_calls_refresh_stats(self):
         self._patch_bucket()
@@ -1895,11 +2265,19 @@ class TestS3Filestore(TransactionCase):
         for key in keys:
             self.assertIn(key, dispatched)
 
-    def test_repair_counts_a_missing_object_as_skipped_not_failed(self):
-        # _get_repair_batch is pinned to this attachment alone: the repair
-        # walks every S3-backed row in the database, and this instance's real
-        # ir_attachment table already holds keys the fake bucket knows
-        # nothing about, which would otherwise also count as "gone" here.
+    def test_repair_counts_a_missing_object_as_missing_not_skipped_or_failed(self):
+        """A gone object gets its own counter, not the "too large" one.
+
+        The repair pass already detected this condition and logged it at
+        INFO, but folded it into `skipped` alongside the benign
+        object-too-large-to-copy case, so the dangling pointers it found
+        never surfaced anywhere an admin would look.
+
+        _get_repair_batch is pinned to this attachment alone: the repair
+        walks every S3-backed row in the database, and this instance's real
+        ir_attachment table already holds keys the fake bucket knows
+        nothing about, which would otherwise also count as "gone" here.
+        """
         bucket, _ = self._patch_bucket()
         attach = self._s3_attachment('a.css', b'.a{}', 'text/css')
         key = attach.store_fname[len('s3://'):]
@@ -1910,7 +2288,9 @@ class TestS3Filestore(TransactionCase):
         with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]):
             self._run_repair()
 
-        self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertEqual(status['repair_missing_count'], 1)
+        self.assertEqual(status['repair_skipped_count'], 0)
         # Unset until something fails, so read it the way the dashboard does:
         # only trigger_s3_metadata_repair() ever initialises it to '0'.
         self.assertEqual(int(self.icp.get_param('s3_filestore.repair_failed_count') or 0), 0)
@@ -1937,7 +2317,7 @@ class TestS3Filestore(TransactionCase):
 
         bucket.meta.client.copy_object.assert_not_called()
         self.assertEqual(self.icp.get_param('s3_filestore.repair_skipped_count'), '1')
-        # See test_repair_counts_a_missing_object_as_skipped_not_failed.
+        # See test_repair_counts_a_missing_object_as_missing_not_skipped_or_failed.
         self.assertEqual(int(self.icp.get_param('s3_filestore.repair_failed_count') or 0), 0)
 
     def test_repair_preserves_unmodelled_system_headers(self):
@@ -2003,7 +2383,7 @@ class TestS3Filestore(TransactionCase):
 
     def test_repair_keeps_sibling_chunks_when_a_worker_raises(self):
         # _get_repair_batch is pinned to just these two rows for the same
-        # reason as test_repair_counts_a_missing_object_as_skipped_not_failed:
+        # reason as test_repair_counts_a_missing_object_as_missing_not_skipped_or_failed:
         # this instance's real ir_attachment table already has S3 keys of its
         # own, and letting the cron walk them too would make both the chunk
         # split and the failure count depend on production data.
@@ -2130,3 +2510,292 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(status['repair_fixed_count'], 23)
         self.assertEqual(status['repair_checked_count'], 120)
         self.assertEqual(status['repair_active_files'], [])
+
+    # -- consistency reconciliation ----------------------------------------
+
+    def _diff(self, db_keys, s3_keys, prefix='', db_done=True, s3_done=True):
+        return self.env['ir.attachment']._diff_key_windows(
+            db_keys, s3_keys, prefix, db_done, s3_done)
+
+    def test_diff_key_windows_reports_a_db_key_with_no_object(self):
+        missing, orphans, outside, boundary = self._diff(['a/1', 'a/2'], ['a/1'])
+        self.assertEqual(missing, ['a/2'])
+        self.assertEqual(orphans, [])
+        self.assertEqual(outside, [])
+        self.assertIsNone(boundary)
+
+    def test_diff_key_windows_reports_an_object_with_no_db_key(self):
+        missing, orphans, _outside, _boundary = self._diff(['a/1'], ['a/1', 'a/2'])
+        self.assertEqual(missing, [])
+        self.assertEqual(orphans, ['a/2'])
+
+    def test_diff_key_windows_emits_no_verdict_past_the_boundary(self):
+        """A key past the end of a still-feeding page has not been compared yet.
+
+        Without this rule the side whose page ended first reports everything
+        the other side is still streaming as missing or orphaned -- the
+        checker would invent a loss on every run.
+        """
+        # The S3 side is still feeding and stops at 'a/2'; the DB side has
+        # already listed 'a/9', which nothing has had a chance to match yet.
+        missing, orphans, _outside, boundary = self._diff(
+            ['a/1', 'a/9'], ['a/1', 'a/2'], db_done=True, s3_done=False)
+        self.assertEqual(boundary, 'a/2')
+        self.assertEqual(missing, [], "a/9 is past the boundary and must not be judged")
+        self.assertEqual(orphans, ['a/2'])
+
+    def test_diff_key_windows_counts_a_key_outside_the_current_prefix_separately(self):
+        """A changed key_prefix is a configuration fact, not 40,000 lost files."""
+        missing, orphans, outside, _boundary = self._diff(
+            ['old/1', 'new/1'], ['new/1'], prefix='new/')
+        self.assertEqual(outside, ['old/1'])
+        self.assertEqual(missing, [])
+        self.assertEqual(orphans, [])
+
+    def test_diff_key_windows_boundary_is_none_only_when_both_sides_are_exhausted(self):
+        self.assertIsNone(self._diff(['a/1'], ['a/1'])[3])
+        self.assertEqual(self._diff(['a/1'], ['a/1'], db_done=False)[3], 'a/1')
+        self.assertEqual(self._diff(['a/1'], ['a/2'], s3_done=False)[3], 'a/2')
+        self.assertEqual(self._diff(['a/1'], ['a/3'], db_done=False, s3_done=False)[3], 'a/1')
+
+    def _seed_bucket_from_db(self, store):
+        """Put a byte in the fake bucket for every s3:// pointer already present.
+
+        TransactionCase runs against a database that may already hold
+        S3-backed attachments; without this every one of them is reported
+        missing and the counters become a lottery. Afterwards the only drift
+        is the drift the test creates itself.
+        """
+        self.env.cr.execute(
+            "SELECT DISTINCT store_fname FROM ir_attachment WHERE store_fname LIKE 's3://%'")
+        for (fname,) in self.env.cr.fetchall():
+            store.setdefault(fname[len('s3://'):], b'x')
+
+    def _run_reconcile(self, **kwargs):
+        with patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_reconcile_s3(**kwargs)
+
+    def _reconcile_count(self, name):
+        """Read a counter the way the dashboard does.
+
+        A counter that was never bumped has no ir.config_parameter row at
+        all, so get_param answers False rather than '0'; get_s3_sync_status
+        is where that is normalised, and it is the actual public surface.
+        """
+        return self.env['ir.attachment'].get_s3_sync_status()['reconcile_%s_count' % name]
+
+    def test_reconcile_reports_a_pointer_whose_object_is_absent(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'gone.txt', 'raw': b'gone'})
+        self._seed_bucket_from_db(store)
+        key = attach.store_fname[len('s3://'):]
+        store.pop(key)
+
+        self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('missing'), 1)
+        sample = self.icp.get_param('s3_filestore.reconcile_missing_sample')
+        self.assertIn(key, sample)
+        self.assertIn(str(attach.id), sample)
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'done')
+
+    def test_reconcile_reports_an_object_with_no_attachment_row(self):
+        bucket, store = self._patch_bucket()
+        self._seed_bucket_from_db(store)
+        orphan_key = 'ab/' + 'a' * 40
+        store[orphan_key] = b'nobody references me'
+
+        self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('orphan'), 1)
+        self.assertIn(orphan_key, self.icp.get_param('s3_filestore.reconcile_orphan_sample'))
+
+    def test_reconcile_never_deletes_an_orphan(self):
+        """Reporting is the whole feature.
+
+        Keys are content-addressed, so two databases sharing a bucket share
+        keys and a delete driven by one row set destroys the other's data; and
+        an object written by a not-yet-committed transaction is
+        indistinguishable from an orphan. This test exists to fail loudly if
+        someone later adds "cleanup".
+        """
+        bucket, store = self._patch_bucket()
+        self._seed_bucket_from_db(store)
+        orphan_key = 'ab/' + 'b' * 40
+        store[orphan_key] = b'do not delete me'
+
+        self._run_reconcile()
+
+        self.assertIn(orphan_key, store)
+        self.assertEqual(self._reconcile_count('orphan'), 1)
+
+    def test_reconcile_confirms_a_missing_candidate_with_head_object(self):
+        """An object written after the listing passed it is not a loss.
+
+        The listing is a snapshot; confirmation is what keeps ordinary
+        concurrent traffic from being reported as data loss.
+        """
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'late.txt', 'raw': b'late'})
+        self._seed_bucket_from_db(store)
+        key = attach.store_fname[len('s3://'):]
+
+        Attachment = type(self.env['ir.attachment'])
+        original_list = Attachment._get_reconcile_s3_keys
+
+        def listing_without_the_late_key(records, after_key, limit):
+            return [k for k in original_list(records, after_key, limit) if k != key]
+
+        with patch.object(Attachment, '_get_reconcile_s3_keys', autospec=True,
+                          side_effect=listing_without_the_late_key):
+            self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('missing'), 0)
+
+    def test_reconcile_ignores_a_candidate_whose_attachment_was_unlinked(self):
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'doomed.txt', 'raw': b'doomed'})
+        self._seed_bucket_from_db(store)
+        key = attach.store_fname[len('s3://'):]
+
+        Attachment = type(self.env['ir.attachment'])
+        original_db_keys = Attachment._get_reconcile_db_keys
+
+        def db_keys_from_before_the_unlink(records, after_key, limit):
+            keys = original_db_keys(records, after_key, limit)
+            return sorted(set(keys) | {key})[:limit]
+
+        # The row (and its object) are gone by the time confirmation runs.
+        attach.unlink()
+        store.pop(key, None)
+
+        with patch.object(Attachment, '_get_reconcile_db_keys', autospec=True,
+                          side_effect=db_keys_from_before_the_unlink):
+            self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('missing'), 0)
+
+    def test_reconcile_head_object_error_is_a_failure_not_a_verdict(self):
+        """A transient 500 must never be reported as data loss."""
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'flaky.txt', 'raw': b'flaky'})
+        self._seed_bucket_from_db(store)
+        key = attach.store_fname[len('s3://'):]
+        store.pop(key)
+
+        bucket.meta.client.head_object.side_effect = ClientError(
+            {'Error': {'Code': 'InternalError'}}, 'HeadObject')
+
+        self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('missing'), 0)
+        self.assertEqual(self._reconcile_count('failed'), 1)
+
+    def test_reconcile_honours_the_key_prefix(self):
+        bucket, store = self._patch_bucket()
+        self.icp.set_param('s3_filestore.key_prefix', 'mine')
+        self._seed_bucket_from_db(store)
+        store['theirs/ab/' + 'c' * 40] = b'another database'
+
+        self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('orphan'), 0)
+
+    def test_reconcile_resumes_from_the_cursor_after_the_time_budget(self):
+        bucket, store = self._patch_bucket()
+        for i in range(3):
+            self.env['ir.attachment'].create({'name': 'a%s' % i, 'raw': b'body %s' % bytes([i])})
+        self._seed_bucket_from_db(store)
+
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger:
+            self._run_reconcile(batch_size=1, time_budget=-1)
+
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'running')
+        self.assertTrue(self.icp.get_param('s3_filestore.reconcile_last_key'))
+        mock_trigger.assert_called_once()
+
+    def test_reconcile_resets_the_cursor_when_the_pass_completes(self):
+        bucket, store = self._patch_bucket()
+        self.env['ir.attachment'].create({'name': 'a', 'raw': b'body'})
+        self._seed_bucket_from_db(store)
+        self.icp.set_param('s3_filestore.reconcile_last_key', 'zz/' + 'f' * 40)
+
+        self._run_reconcile()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'done')
+        self.assertFalse(self.icp.get_param('s3_filestore.reconcile_last_key'))
+        self.assertTrue(self.icp.get_param('s3_filestore.reconcile_finished_at'))
+
+    def test_reconcile_blocked_when_neutralized(self):
+        self._patch_bucket()
+        self.icp.set_param('database.is_neutralized', True)
+        self._run_reconcile()
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'blocked')
+        self.assertIn('neutralized', self.icp.get_param('s3_filestore.reconcile_last_error'))
+
+    def test_reconcile_runs_when_storage_is_not_s3_but_s3_pointers_remain(self):
+        """The deliberate deviation from the repair cron.
+
+        During and after a sync-back the s3:// pointers still exist and are
+        still what can vanish, which is exactly when an admin wants to know.
+        """
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'gone.txt', 'raw': b'gone'})
+        self._seed_bucket_from_db(store)
+        store.pop(attach.store_fname[len('s3://'):])
+        self.icp.set_param('ir_attachment.location', 'file')
+
+        self._run_reconcile()
+
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'done')
+        self.assertEqual(self._reconcile_count('missing'), 1)
+
+    def test_reconcile_idle_when_no_bucket_is_configured(self):
+        self.icp.set_param('s3_filestore.bucket_name', '')
+        self._run_reconcile()
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'idle')
+
+    def test_reconcile_state_is_failed_when_the_loop_crashes(self):
+        # A plain try/except, not assertRaises: Odoo's assertRaises wraps the
+        # call in a savepoint and rolls it back on the expected exception,
+        # which would undo the very reconcile_state write under test.
+        self._patch_bucket()
+        Attachment = type(self.env['ir.attachment'])
+        with patch.object(Attachment, '_get_reconcile_db_keys', side_effect=RuntimeError("db exploded")):
+            try:
+                self._run_reconcile()
+                self.fail("expected the crashed reconcile loop to propagate its exception")
+            except RuntimeError as e:
+                self.assertEqual(str(e), "db exploded")
+
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'failed')
+        self.assertIn('db exploded', self.icp.get_param('s3_filestore.reconcile_last_error'))
+
+    def test_trigger_s3_reconcile_requires_group_system(self):
+        self.env.user.write({'group_ids': [(3, self.env.ref('base.group_system').id)]})
+        with self.assertRaises(AccessError):
+            self.env['ir.attachment'].trigger_s3_reconcile()
+
+    def test_trigger_s3_reconcile_triggers_cron_not_inline(self):
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
+                patch.object(type(self.env['ir.attachment']), '_cron_reconcile_s3') as mock_run:
+            result = self.env['ir.attachment'].trigger_s3_reconcile()
+        self.assertFalse(result['already_running'])
+        mock_trigger.assert_called_once()
+        mock_run.assert_not_called()
+
+    def test_trigger_s3_reconcile_blocked_while_running_and_fresh(self):
+        self.icp.set_param('s3_filestore.reconcile_state', 'running')
+        self.icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
+        with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger:
+            result = self.env['ir.attachment'].trigger_s3_reconcile()
+        self.assertTrue(result['already_running'])
+        mock_trigger.assert_not_called()
+
+    def test_get_s3_sync_status_includes_reconcile_counters(self):
+        self.icp.set_param('s3_filestore.reconcile_missing_count', '7')
+        self.icp.set_param('s3_filestore.reconcile_orphan_count', '3')
+        status = self.env['ir.attachment'].get_s3_sync_status()
+        self.assertEqual(status['reconcile_missing_count'], 7)
+        self.assertEqual(status['reconcile_orphan_count'], 3)
+        self.assertEqual(status['reconcile_state'], 'idle')
