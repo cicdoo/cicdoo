@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 import re
 import resource
 import sys
@@ -1113,6 +1114,29 @@ class IrAttachment(models.Model):
         return self.env.cr.fetchall()
 
     @api.model
+    def _get_synced_repair_batch(self, last_id, batch_size):
+        """Up to batch_size dangling-pointer rows, past the ``last_id`` cursor.
+
+        A row here still has a local-looking store_fname -- _sync_ids() never
+        relocated it, most often because _unreadable_payload_error() found its
+        local copy unreadable and deliberately left it alone. s3_synced already
+        reads false for it, same as a genuinely pending upload; _repair_synced_flags()
+        is what tells the two apart.
+        """
+        self.env.cr.execute("""
+              SELECT id, store_fname, checksum
+                FROM ir_attachment
+               WHERE type = 'binary' AND s3_synced = false
+                 AND store_fname IS NOT NULL AND store_fname <> ''
+                 AND store_fname NOT LIKE %s
+                 AND checksum IS NOT NULL AND checksum <> ''
+                 AND id > %s
+            ORDER BY id
+               LIMIT %s
+        """, [S3_MARKER + '%', last_id, batch_size])
+        return self.env.cr.fetchall()
+
+    @api.model
     def _get_desired_s3_metadata(self, key, declared_mimetype=None, current_content_type=None):
         content_type = declared_mimetype or self._get_s3_declared_mimetype(key)
         if not content_type and current_content_type and current_content_type not in _UNINFORMATIVE_MIMETYPES:
@@ -1217,6 +1241,35 @@ class IrAttachment(models.Model):
             elif result == 'skipped':
                 skipped += 1
         return fixed, skipped, missing, failures
+
+    @api.model
+    def _repair_synced_flags(self, env, batch):
+        """Flip s3_synced for rows in ``batch`` whose bytes are already on S3.
+
+        A row only qualifies once its local copy is confirmed gone: one whose
+        local file still exists is genuinely pending its own upload and must be
+        left for _cron_sync_to_s3(), not marked synced just because some other
+        attachment already pushed the same content under the same
+        content-addressed key.
+        """
+        bucket = env['ir.attachment']._get_s3_bucket()
+        client = bucket.meta.client
+        fixed_ids = []
+        for attach_id, store_fname, checksum in batch:
+            if os.path.isfile(env['ir.attachment']._full_path(store_fname)):
+                continue
+            key = env['ir.attachment']._get_s3_key(checksum)
+            try:
+                client.head_object(Bucket=bucket.name, Key=key)
+            except ClientError as e:
+                if _s3_error_code(e) not in _S3_MISSING_ERROR_CODES:
+                    _logger.exception(
+                        "S3 synced-flag repair: could not verify key %s (attachment %s)",
+                        key, attach_id)
+                continue
+            fixed_ids.append(attach_id)
+        if fixed_ids:
+            env['ir.attachment'].browse(fixed_ids).write({'s3_synced': True})
 
     @api.model
     def _repair_chunk_worker(self, dbname, uid, context, batch, mimetypes_by_key, slot):
@@ -1334,6 +1387,23 @@ class IrAttachment(models.Model):
                     self.env.cr.commit()
                     self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
                     return
+
+            # -- s3_synced repair for legacy dangling pointers -------------
+            synced_last_id = int(icp.get_param('s3_filestore.repair_synced_last_id', '0') or '0')
+            while True:
+                batch = self._get_synced_repair_batch(synced_last_id, batch_size)
+                if not batch:
+                    icp.set_param('s3_filestore.repair_synced_last_id', '0')
+                    break
+                self._repair_synced_flags(self.env, batch)
+                synced_last_id = max(row[0] for row in batch)
+                icp.set_param('s3_filestore.repair_synced_last_id', str(synced_last_id))
+                self.env.cr.commit()
+                if time.time() - start > time_budget or (
+                    cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
+                ):
+                    self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+                    return
         except Exception as e:
             icp.set_param('s3_filestore.repair_state', 'failed')
             icp.set_param('s3_filestore.repair_last_error', repr(e))
@@ -1363,6 +1433,7 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.repair_skipped_count', '0')
         icp.set_param('s3_filestore.repair_missing_count', '0')
         icp.set_param('s3_filestore.repair_last_id', '0')
+        icp.set_param('s3_filestore.repair_synced_last_id', '0')
         self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
         return {'already_running': False}
 

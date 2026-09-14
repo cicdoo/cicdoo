@@ -1,5 +1,6 @@
 import base64
 import io
+import os
 from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -2484,6 +2485,42 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('ir_attachment.location', 'file')
         self._run_repair()
         self.assertEqual(self.icp.get_param('s3_filestore.repair_state'), 'idle')
+
+    # -- s3_synced repair for legacy dangling pointers ---------------------
+
+    def test_repair_sets_s3_synced_when_legacy_local_file_is_gone_but_object_exists_on_s3(self):
+        bucket, _store = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = self._create_local_attachment('legacy', b'legacy content')
+        self.assertFalse(attach.s3_synced)
+        os.remove(Attachment._full_path(attach.store_fname))
+        key = Attachment._get_s3_key(attach.checksum)
+        bucket.upload_fileobj(io.BytesIO(b'legacy content'), Key=key)
+
+        self._run_repair()
+
+        attach.invalidate_recordset()
+        self.assertTrue(attach.s3_synced)
+
+    def test_repair_leaves_s3_synced_false_when_object_is_also_gone_from_s3(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        attach = self._create_local_attachment('legacy-gone', b'legacy content')
+        os.remove(Attachment._full_path(attach.store_fname))
+
+        self._run_repair()
+
+        attach.invalidate_recordset()
+        self.assertFalse(attach.s3_synced)
+
+    def test_repair_does_not_touch_s3_synced_when_local_file_still_present(self):
+        self._patch_bucket()
+        attach = self._create_local_attachment('pending', b'pending content')
+
+        self._run_repair()
+
+        attach.invalidate_recordset()
+        self.assertFalse(attach.s3_synced)
 
     def test_trigger_s3_metadata_repair_triggers_cron_not_inline(self):
         with patch('odoo.addons.base.models.ir_cron.IrCron._trigger') as mock_trigger, \
