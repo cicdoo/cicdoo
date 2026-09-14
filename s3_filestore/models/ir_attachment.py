@@ -296,6 +296,35 @@ class IrAttachment(models.Model):
             return None
         return base.rstrip('/') + '/' + key
 
+    s3_filestore_url = fields.Char(
+        string="S3 URL", compute='_compute_s3_filestore_url', groups='base.group_system')
+
+    @api.depends('store_fname', 'public')
+    def _compute_s3_filestore_url(self):
+        s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))
+        (self - s3_records).s3_filestore_url = False
+        for attach in s3_records:
+            key = attach.store_fname[len(S3_MARKER):]
+            url = attach.public and attach._get_s3_public_url(key)
+            if not url:
+                try:
+                    url = attach._get_s3_presigned_url(key)
+                except (UserError, ClientError):
+                    _logger.info(
+                        "Could not build an S3 link for attachment %s", attach.id, exc_info=True)
+                    url = False
+            attach.s3_filestore_url = url
+
+    def action_open_s3_url(self):
+        self.ensure_one()
+        if not self.s3_filestore_url:
+            raise UserError(_("This attachment is not stored on S3."))
+        return {
+            'type': 'ir.actions.act_url',
+            'url': self.s3_filestore_url,
+            'target': 'new',
+        }
+
     @api.model
     def _find_by_s3_public_url(self, url):
         """The attachment whose S3 object ``url`` addresses, or an empty recordset.

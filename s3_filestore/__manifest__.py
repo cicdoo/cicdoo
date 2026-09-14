@@ -3,7 +3,7 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical',
-    'version': '19.0.1.18.0',
+    'version': '19.0.1.19.0',
     'license': 'LGPL-3',
     # html_editor for ir.qweb.field.image.load_remote_url/from_html, which
     # models/ir_qweb_fields.py overrides so an editor save resolves a CDN URL
@@ -18,6 +18,7 @@
         'data/ir_cron_data.xml',
         'views/s3_filestore_dashboard_actions.xml',
         'views/res_config_settings_views.xml',
+        'views/ir_attachment_views.xml',
     ],
     'assets': {
         'web.assets_backend': [

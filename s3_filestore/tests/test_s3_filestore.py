@@ -2811,3 +2811,43 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(status['reconcile_missing_count'], 7)
         self.assertEqual(status['reconcile_orphan_count'], 3)
         self.assertEqual(status['reconcile_state'], 'idle')
+
+    # ------------------------------------------------------------------
+    # s3_filestore_url / action_open_s3_url
+    # ------------------------------------------------------------------
+
+    def test_s3_filestore_url_false_for_local_attachment(self):
+        attach = self._create_local_attachment('local.txt', b'hello')
+        self.assertFalse(attach.s3_filestore_url)
+
+    def test_s3_filestore_url_uses_presigned_url_by_default(self):
+        bucket, _store = self._patch_bucket()
+        bucket.meta.client.generate_presigned_url.return_value = 'https://signed.example/x'
+        attach = self._s3_attachment('remote.txt', b'hello')
+        self.assertEqual(attach.s3_filestore_url, 'https://signed.example/x')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_s3_filestore_url_prefers_public_url_when_public(self):
+        bucket, _store = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self._s3_attachment('remote.txt', b'hello')
+        attach.public = True
+        key = attach.store_fname[len('s3://'):]
+        self.assertEqual(attach.s3_filestore_url, self.env['ir.attachment']._get_s3_public_url(key))
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_action_open_s3_url_returns_act_url(self):
+        bucket, _store = self._patch_bucket()
+        bucket.meta.client.generate_presigned_url.return_value = 'https://signed.example/x'
+        attach = self._s3_attachment('remote.txt', b'hello')
+        action = attach.action_open_s3_url()
+        self.assertEqual(action, {
+            'type': 'ir.actions.act_url',
+            'url': 'https://signed.example/x',
+            'target': 'new',
+        })
+
+    def test_action_open_s3_url_raises_for_local_attachment(self):
+        attach = self._create_local_attachment('local.txt', b'hello')
+        with self.assertRaises(UserError):
+            attach.action_open_s3_url()
