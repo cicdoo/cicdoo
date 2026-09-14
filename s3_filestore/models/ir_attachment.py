@@ -1,3 +1,4 @@
+import io
 import logging
 import re
 import resource
@@ -26,9 +27,11 @@ _logger = logging.getLogger(__name__)
 
 try:
     import boto3
+    from boto3.s3.transfer import TransferConfig
     from botocore.exceptions import ClientError
 except ImportError:
     boto3 = None
+    TransferConfig = None
 
     class ClientError(Exception):
         pass
@@ -70,6 +73,10 @@ S3_SNIFF_BYTES = 64 * 1024
 # Single-part copy_object ceiling; a larger object needs a multipart copy, which
 # is not worth carrying for a metadata-only rewrite.
 S3_MAX_SINGLE_PART_COPY = 5 * 1024 ** 3
+# Same ceiling as S3_MAX_SINGLE_PART_COPY, but for the upload path: anything
+# at or above this must go through a multipart upload instead of a single
+# PutObject/UploadPart call.
+S3_MULTIPART_THRESHOLD = S3_MAX_SINGLE_PART_COPY
 # Content-Types that carry no information, so never let one outrank a sniff.
 _UNINFORMATIVE_MIMETYPES = frozenset((GENERIC_MIMETYPE, 'text/plain'))
 # Keys are the sha1 of their own content, so the bytes at a key can never
@@ -2024,8 +2031,11 @@ class IrAttachment(models.Model):
         # failure. R2/S3 objects with no Content-Type can't be sniffed back for
         # text formats like SVG, so it has to be set here.
         content_type = self._get_s3_content_type(bin_value, key)
-        bucket.Object(key).put(
-            Body=bin_value, **self._get_s3_object_metadata(content_type, checksum))
+        bucket.upload_fileobj(
+            io.BytesIO(bin_value), key,
+            ExtraArgs=self._get_s3_object_metadata(content_type, checksum),
+            Config=TransferConfig(multipart_threshold=S3_MULTIPART_THRESHOLD),
+        )
         return S3_MARKER + key
 
     @api.model

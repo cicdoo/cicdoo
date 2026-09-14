@@ -24,6 +24,7 @@ from odoo.tools import config, human_size
 from odoo.addons.s3_filestore.models.ir_attachment import (
     DEFAULT_PUBLIC_REDIRECT_MAX_AGE,
     S3_MAX_SINGLE_PART_COPY,
+    S3_MULTIPART_THRESHOLD,
     S3_PRESIGNED_MAX_AGE,
     S3_SNIFF_BYTES,
 )
@@ -160,9 +161,14 @@ class TestS3Filestore(TransactionCase):
                 for key in keys:
                     yield SimpleNamespace(key=key, size=len(store[key] or b''))
 
+        def fake_upload_fileobj(Fileobj, Key, ExtraArgs=None, Config=None):
+            store[Key] = Fileobj.read()
+            record(Key, ExtraArgs or {})
+
         bucket = MagicMock()
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
+        bucket.upload_fileobj.side_effect = fake_upload_fileobj
         bucket.objects = MagicMock()
         bucket.objects.filter.side_effect = lambda **kw: _FakeObjectCollection(kw)
         bucket.objects.all.side_effect = lambda: _FakeObjectCollection()
@@ -211,6 +217,12 @@ class TestS3Filestore(TransactionCase):
         fname = Attachment._file_write(b'hello world', 'deadbeef')
         self.assertTrue(fname.startswith('s3://'))
         self.assertEqual(Attachment._file_read(fname), b'hello world')
+
+    def test_file_write_uses_multipart_above_threshold(self):
+        bucket, _store = self._patch_bucket()
+        self.env['ir.attachment']._file_write(b'hello world', 'deadbeef')
+        config = bucket.upload_fileobj.call_args.kwargs['Config']
+        self.assertEqual(config.multipart_threshold, S3_MULTIPART_THRESHOLD)
 
     def test_file_read_with_size(self):
         self._patch_bucket()
