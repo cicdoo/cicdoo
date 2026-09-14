@@ -299,6 +299,15 @@ class IrAttachment(models.Model):
     s3_filestore_url = fields.Char(
         string="S3 URL", compute='_compute_s3_filestore_url', groups='base.group_system')
 
+    s3_synced = fields.Boolean(
+        string="Synced to S3", compute='_compute_s3_synced', store=True, index=True,
+        groups='base.group_system')
+
+    @api.depends('store_fname')
+    def _compute_s3_synced(self):
+        for attach in self:
+            attach.s3_synced = bool(attach.store_fname and attach.store_fname.startswith(S3_MARKER))
+
     @api.depends('store_fname', 'public')
     def _compute_s3_filestore_url(self):
         s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))

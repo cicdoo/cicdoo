@@ -18,10 +18,29 @@
         <field name="arch" type="xml">
             <field name="type" position="after">
                 <field name="s3_filestore_url" column_invisible="1"/>
+                <field name="s3_synced" optional="show" groups="base.group_system"/>
                 <button name="action_open_s3_url" type="object"
                         icon="fa-external-link" title="Open in S3"
                         invisible="not s3_filestore_url" groups="base.group_system"/>
             </field>
+        </field>
+    </record>
+
+    <record id="view_attachment_search_s3_synced" model="ir.ui.view">
+        <field name="name">ir.attachment.search.s3.synced</field>
+        <field name="model">ir.attachment</field>
+        <field name="inherit_id" ref="base.view_attachment_search"/>
+        <field name="arch" type="xml">
+            <filter name="binary_filter" position="after">
+                <filter name="s3_synced_filter" string="Synced to S3"
+                        domain="[('s3_synced', '=', True)]" groups="base.group_system"/>
+                <filter name="s3_not_synced_filter" string="Not Synced to S3"
+                        domain="[('s3_synced', '=', False)]" groups="base.group_system"/>
+            </filter>
+            <group position="inside">
+                <filter string="Synced to S3" name="group_s3_synced" domain="[]"
+                        context="{'group_by': 's3_synced'}" groups="base.group_system"/>
+            </group>
         </field>
     </record>
 </odoo>

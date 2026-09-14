@@ -2851,3 +2851,25 @@ class TestS3Filestore(TransactionCase):
         attach = self._create_local_attachment('local.txt', b'hello')
         with self.assertRaises(UserError):
             attach.action_open_s3_url()
+
+    # ------------------------------------------------------------------
+    # s3_synced
+    # ------------------------------------------------------------------
+
+    def test_s3_synced_false_for_local_attachment(self):
+        attach = self._create_local_attachment('local.txt', b'hello')
+        self.assertFalse(attach.s3_synced)
+
+    def test_s3_synced_true_for_s3_attachment(self):
+        self._patch_bucket()
+        attach = self._s3_attachment('remote.txt', b'hello')
+        self.assertTrue(attach.s3_synced)
+
+    def test_s3_synced_flips_when_attachment_moves_off_s3(self):
+        self._patch_bucket()
+        attach = self._s3_attachment('remote.txt', b'hello')
+        self.assertTrue(attach.s3_synced)
+        self.icp.set_param('ir_attachment.location', 'file')
+        self.env['ir.attachment']._sync_ids_from_s3(self.env, attach.ids)
+        attach.invalidate_recordset()
+        self.assertFalse(attach.s3_synced)
