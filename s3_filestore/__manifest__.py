@@ -18,8 +18,10 @@
     'assets': {
         'web.assets_backend': [
             's3_filestore/static/src/s3_filestore_dashboard/*.js',
-            's3_filestore/static/src/s3_filestore_dashboard/*.xml',
             's3_filestore/static/src/s3_filestore_dashboard/*.scss',
+        ],
+        'web.assets_qweb': [
+            's3_filestore/static/src/s3_filestore_dashboard/*.xml',
         ],
     },
     'installable': True,
