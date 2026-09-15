@@ -33,14 +33,6 @@
                                     <label for="s3_filestore_key_prefix" class="col-lg-3"/>
                                     <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
                                 </div>
-                                <div class="row mt8">
-                                    <label for="s3_filestore_sync_thread_count" class="col-lg-3"/>
-                                    <field name="s3_filestore_sync_thread_count" class="col-lg-6"/>
-                                    <div class="text-muted col-lg-12">
-                                        Parallel upload/download workers used when syncing large batches of
-                                        attachments to or from S3.
-                                    </div>
-                                </div>
                             </div>
                         </setting>
                         <setting id="s3_filestore_credentials_setting" string="S3 Credentials"
@@ -55,6 +47,11 @@
                                     <field name="s3_filestore_secret_access_key" class="col-lg-6" password="1"/>
                                 </div>
                             </div>
+                        </setting>
+                        <setting id="s3_filestore_sync_setting" string="Sync Concurrency"
+                                 help="Number of attachments transferred to/from S3 in parallel per sync cron run."
+                                 invisible="ir_attachment_location != 's3'">
+                            <field name="s3_filestore_sync_concurrency"/>
                         </setting>
                         <setting id="s3_filestore_dashboard_setting">
                             <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"

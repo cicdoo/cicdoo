@@ -11,10 +11,13 @@ class S3FilestoreDashboard extends Component {
         this.notification = useService("notification");
         this.state = useState({ data: null });
         onWillStart(() => this.load());
-        useEffect(() => {
-            const interval = setInterval(() => this.load(), 5000);
-            return () => clearInterval(interval);
-        });
+        useEffect(
+            () => {
+                const timer = setInterval(() => this.load(), 5000);
+                return () => clearInterval(timer);
+            },
+            () => []
+        );
     }
 
     async load() {
