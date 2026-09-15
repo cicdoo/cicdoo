@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
-    <t t-name="s3_filestore.Dashboard">
+    <t t-name="s3_filestore.Dashboard" owl="1">
         <div class="o_s3_filestore_dashboard">
             <div class="o_control_panel d-flex flex-wrap align-items-center justify-content-between px-3 px-md-4 py-3">
                 <h2 class="m-0">S3 Filestore</h2>
