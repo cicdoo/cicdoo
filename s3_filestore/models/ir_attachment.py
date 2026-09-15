@@ -1,3 +1,4 @@
+import concurrent.futures
 import io
 import logging
 import os
@@ -40,6 +41,7 @@ except ImportError:
 
 S3_MARKER = 's3://'
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
+SYNC_BATCH_SIZE = 100
 # Keys per reconciliation merge window. ListObjects caps a request at 1000, so
 # this is ~10 requests per side per window.
 RECONCILE_BATCH_SIZE = 10000
@@ -231,6 +233,21 @@ class IrAttachment(models.Model):
 
     @api.model
     def _get_s3_bucket(self):
+        """The configured bucket, one boto3 session per cursor.
+
+        Called from _file_read/_file_write/_file_delete, i.e. once per
+        attachment inside the sync loop -- constructing a fresh
+        boto3.session.Session and S3 resource every time turns a single cron
+        tick into hundreds of needless client setups. cr.cache is exactly the
+        right lifetime for it: a new cursor backs every cron invocation and
+        every concurrent chunk-worker thread (_run_sync_chunk opens its own
+        via db_connect(...).cursor()), and it is cleared when the cursor
+        closes, so a config change always starts from a fresh cursor/env on
+        the next tick rather than serving a stale bucket.
+        """
+        cached = self.env.cr.cache.get('s3_filestore_bucket')
+        if cached is not None:
+            return cached
         if boto3 is None:
             raise UserError(
                 "The 'boto3' python library is required to use S3 storage. "
@@ -254,7 +271,9 @@ class IrAttachment(models.Model):
             region_name=region or None,
         )
         s3_resource = session.resource('s3', endpoint_url=endpoint_url or None)
-        return s3_resource.Bucket(bucket_name)
+        bucket = s3_resource.Bucket(bucket_name)
+        self.env.cr.cache['s3_filestore_bucket'] = bucket
+        return bucket
 
     @api.model
     def _check_s3_access_allowed(self, action):
@@ -685,6 +704,14 @@ class IrAttachment(models.Model):
         attachments = env['ir.attachment'].with_context(
             **self._SYNC_CONTEXT, s3_defer_delete=True)
         for attach in attachments.browse(ids):
+            # browse(ids) scopes prefetch to the whole batch, and a singleton
+            # iterated out of it inherits that scope rather than narrowing it.
+            # The first field access below would then compute/fetch every
+            # pending attachment's payload (raw and its db_datas dependency)
+            # in one shot, holding the whole batch in env.cache before a
+            # single byte is uploaded. Pin this row's own id as its prefetch
+            # set so only one payload is ever resident at a time.
+            attach = attach.with_prefetch()
             if on_progress is not None:
                 on_progress(attach)
             old_fname = attach.store_fname
@@ -721,6 +748,15 @@ class IrAttachment(models.Model):
             except Exception:
                 _logger.exception("Failed to sync attachment %s %s", attach.id, direction)
                 failures.append((attach.id, repr(sys.exc_info()[1])))
+            finally:
+                # write()'s own modified() call invalidates both on the
+                # success path (via the db_datas=False it puts in vals for
+                # non-db storage), but that is incidental to what happens to
+                # be written, not a guarantee of this loop -- and the skip
+                # path never reaches write() at all. Make "at most one
+                # payload resident at a time" explicit instead of relying on
+                # it.
+                attach.invalidate_recordset(['raw', 'db_datas'])
         return failures, skipped
 
     @api.model
@@ -787,6 +823,21 @@ class IrAttachment(models.Model):
             dbname, uid, context, ids, slot, 's3_filestore.sync_back', '_sync_ids_from_s3')
 
     @api.model
+    def _get_sync_chunk_timeout(self):
+        """Ceiling, in seconds, on waiting for one sync chunk to finish.
+
+        SKIP LOCKED makes lock contention on the ir_cron row invisible by
+        design: a chunk worker that hangs (a boto3 call with no socket
+        timeout, a genuine DB lock wait) must not be waited on forever by the
+        cron job thread, or the ir_cron row for this cron is held for good and
+        every later tick just skips it -- silently, with nothing to log or
+        page anyone. Bounding the wait here guarantees the cron call returns
+        and the row is released even when a worker never does.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        return int(icp.get_param('s3_filestore.sync_chunk_timeout', '900') or '900')
+
+    @api.model
     def _dispatch_sync_chunks(self, pending_ids, concurrency, worker):
         """Relocate one batch across ``concurrency`` chunks. Returns ``(failures, skipped)``.
 
@@ -797,20 +848,43 @@ class IrAttachment(models.Model):
         own cr.commit() and made its writes durable. The run would end partially
         applied with no record of what the siblings managed to do. Mirrors the
         dispatch the metadata repair pass already uses.
+
+        Waits at most _get_sync_chunk_timeout() for the whole batch rather
+        than the unconditional wait an ``with ThreadPoolExecutor(...) as
+        executor:`` block implies (its implicit shutdown(wait=True) has no
+        timeout). A chunk that is still running past the deadline is
+        abandoned for this run -- reported as failures so its ids stay
+        pending -- but its thread keeps running against its own connection
+        and still commits whatever it manages to finish; nothing here cancels
+        it.
         """
         chunks_by_slot = [(i, pending_ids[i::concurrency]) for i in range(concurrency)]
         chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
         dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
-        with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
+        executor = ThreadPoolExecutor(max_workers=len(chunks_by_slot))
+        try:
             futures = [
                 (executor.submit(worker, dbname, uid, context, chunk, slot), slot, chunk)
                 for slot, chunk in chunks_by_slot
             ]
-        # The with block's implicit shutdown(wait=True) already resolved every
-        # future, so .exception() below never blocks.
+            _done, not_done = concurrent.futures.wait(
+                [future for future, _slot, _chunk in futures],
+                timeout=self._get_sync_chunk_timeout())
+        finally:
+            executor.shutdown(wait=False)
+
         failures = []
         skipped = []
         for future, slot, chunk in futures:
+            if future in not_done:
+                _logger.error(
+                    "S3 filestore: sync slot %s did not finish within %ss; abandoning its "
+                    "%d attachment(s) for this run so the cron job can return and release "
+                    "the ir_cron row lock. The slot's own thread and connection keep "
+                    "running in the background and will still commit whatever they finish.",
+                    slot, self._get_sync_chunk_timeout(), len(chunk))
+                failures.extend((attach_id, "sync slot timed out") for attach_id in chunk)
+                continue
             exc = future.exception()
             if exc is None:
                 chunk_failures, chunk_skipped = future.result()
@@ -841,6 +915,17 @@ class IrAttachment(models.Model):
         icp = self.env['ir.config_parameter'].sudo()
         concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '1') or '1')
         return max(1, min(concurrency, 8))
+
+    @api.model
+    def _get_sync_batch_size(self):
+        """How many attachments _cron_sync_to_s3()/_cron_sync_from_s3() move per pass.
+
+        Mirrors _cron_reconcile_s3()'s own reconcile_batch_size: a system
+        parameter an operator can raise or lower without a deploy, defaulting
+        to the value the crons already hardcoded.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        return max(1, int(icp.get_param('s3_filestore.sync_batch_size', str(SYNC_BATCH_SIZE)) or SYNC_BATCH_SIZE))
 
     @api.model
     def _register_sync_failures(self, icp, failures, count_param, last_error_param):
@@ -895,7 +980,7 @@ class IrAttachment(models.Model):
         return self._batch_made_progress(pending_ids, failures)
 
     @api.model
-    def _cron_sync_to_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
+    def _cron_sync_to_s3(self, batch_size=None, time_budget=None, cpu_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         try:
             self._check_s3_access_allowed(_("syncing"))
@@ -911,6 +996,8 @@ class IrAttachment(models.Model):
 
         self._ensure_s3_cors()
 
+        if batch_size is None:
+            batch_size = self._get_sync_batch_size()
         was_running = icp.get_param('s3_filestore.sync_state') == 'running'
         icp.set_param('s3_filestore.sync_state', 'running')
         if not was_running:
@@ -1010,7 +1097,7 @@ class IrAttachment(models.Model):
         return self._batch_made_progress(pending_ids, failures)
 
     @api.model
-    def _cron_sync_from_s3(self, batch_size=100, time_budget=None, cpu_budget=None):
+    def _cron_sync_from_s3(self, batch_size=None, time_budget=None, cpu_budget=None):
         icp = self.env['ir.config_parameter'].sudo()
         try:
             self._check_s3_access_allowed(_("syncing"))
@@ -1024,6 +1111,8 @@ class IrAttachment(models.Model):
             self._clear_sync_progress_slots('s3_filestore.sync_back')
             return
 
+        if batch_size is None:
+            batch_size = self._get_sync_batch_size()
         was_running = icp.get_param('s3_filestore.sync_back_state') == 'running'
         icp.set_param('s3_filestore.sync_back_state', 'running')
         if not was_running:

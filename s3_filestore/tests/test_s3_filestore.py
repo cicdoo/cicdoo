@@ -1,6 +1,7 @@
 import base64
 import io
 import os
+from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -34,24 +35,21 @@ WEBP_BYTES = b'RIFF' + b'\x00\x00\x00\x00' + b'WEBPVP8 ' + b'\x00' * 16
 SVG_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
 
 
-class _SettledFuture:
-    """Future whose work already ran, during submit()."""
+class _SettledFuture(Future):
+    """A real Future, already resolved, during submit().
+
+    Subclassing Future (rather than duck-typing exception()/result()) matters
+    now that _dispatch_sync_chunks() waits on chunks via
+    concurrent.futures.wait(), which inspects a Future's internal state
+    directly and rejects anything that is not one.
+    """
 
     def __init__(self, fn, args, kwargs):
-        self._exc = None
-        self._value = None
+        super().__init__()
         try:
-            self._value = fn(*args, **kwargs)
+            self.set_result(fn(*args, **kwargs))
         except Exception as exc:  # noqa: BLE001 - mirrors Future semantics
-            self._exc = exc
-
-    def exception(self):
-        return self._exc
-
-    def result(self):
-        if self._exc is not None:
-            raise self._exc
-        return self._value
+            self.set_exception(exc)
 
 
 class _SequentialExecutor:
@@ -78,11 +76,18 @@ class _SequentialExecutor:
     def submit(self, fn, *args, **kwargs):
         return _SettledFuture(fn, args, kwargs)
 
+    def shutdown(self, wait=True, **kwargs):
+        pass
+
 
 class TestS3Filestore(TransactionCase):
 
     def setUp(self):
         super().setUp()
+        # cr.cache lives on the cursor, not the savepoint TransactionCase
+        # rolls back between tests, so a bucket cached by _get_s3_bucket() in
+        # one test would otherwise leak into the next test on the same class.
+        self.env.cr.cache.pop('s3_filestore_bucket', None)
         self.icp = self.env['ir.config_parameter'].sudo()
         self.icp.set_param('ir_attachment.location', 's3')
         self.icp.set_param('s3_filestore.bucket_name', 'test-bucket')
@@ -383,6 +388,43 @@ class TestS3Filestore(TransactionCase):
                 aws_secret_access_key='sekrit',
                 region_name='test-region',
             )
+
+    def test_get_s3_bucket_is_cached_per_cursor(self):
+        """One boto3 session per cursor, not one per call.
+
+        _get_s3_bucket() is called from _file_read/_file_write/_file_delete,
+        i.e. once per attachment inside the sync loop -- constructing a fresh
+        session and S3 resource every time turns one cron tick into hundreds
+        of needless client setups.
+        """
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.boto3') as mock_boto3:
+            mock_boto3.session.Session.return_value.resource.return_value.Bucket.return_value = MagicMock()
+            first = self.env['ir.attachment']._get_s3_bucket()
+            second = self.env['ir.attachment']._get_s3_bucket()
+
+        self.assertIs(first, second)
+        mock_boto3.session.Session.assert_called_once()
+
+    def test_sync_ids_to_s3_builds_the_bucket_once_for_the_whole_call(self):
+        """_sync_ids() must reuse one bucket across every attachment it moves.
+
+        Bypasses _patch_bucket() -- it replaces _get_s3_bucket() wholesale, so
+        it cannot exercise the caching inside the real method -- and mocks
+        boto3 directly instead, the same way
+        test_get_s3_bucket_uses_configured_credentials does.
+        """
+        atts = [self._create_local_attachment('a%s' % i, ('content %s' % i).encode()) for i in range(3)]
+
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.boto3') as mock_boto3:
+            bucket = mock_boto3.session.Session.return_value.resource.return_value.Bucket.return_value
+            bucket.upload_fileobj.return_value = None
+            failures, skipped = self.env['ir.attachment']._sync_ids_to_s3(
+                self.env, [a.id for a in atts])
+
+        self.assertEqual(failures, [])
+        self.assertEqual(skipped, [])
+        self.assertEqual(bucket.upload_fileobj.call_count, 3)
+        mock_boto3.session.Session.assert_called_once()
 
     def _create_local_attachment(self, name, content):
         self.icp.set_param('ir_attachment.location', 'file')
@@ -1412,6 +1454,39 @@ class TestS3Filestore(TransactionCase):
         attach.invalidate_recordset()
         self.assertFalse(attach.store_fname.startswith('s3://'))
 
+    def test_get_sync_batch_size_defaults_to_100(self):
+        self.assertEqual(self.env['ir.attachment']._get_sync_batch_size(), 100)
+
+    def test_get_sync_batch_size_honors_config(self):
+        self.icp.set_param('s3_filestore.sync_batch_size', '7')
+        self.assertEqual(self.env['ir.attachment']._get_sync_batch_size(), 7)
+
+    def test_cron_sync_to_s3_honors_configured_batch_size(self):
+        """The cron's per-pass window must be tunable without a deploy.
+
+        Mirrors _cron_reconcile_s3()'s own reconcile_batch_size: an operator's
+        only lever to bound how much a single pass touches, in case a hung or
+        oversized batch needs throttling before a code fix can land.
+        """
+        self._patch_bucket()
+        atts = [self._create_local_attachment('a%s' % i, ('content %s' % i).encode()) for i in range(5)]
+        self.icp.set_param('s3_filestore.sync_batch_size', '2')
+
+        Attachment = type(self.env['ir.attachment'])
+        scoped = Domain.AND([
+            self.env['ir.attachment']._get_pending_s3_domain(),
+            [('id', 'in', [a.id for a in atts])],
+        ])
+
+        with patch.object(Attachment, '_get_pending_s3_domain', return_value=scoped), \
+                patch.object(self.env.cr, 'commit'):
+            self.env['ir.attachment']._cron_sync_to_s3(time_budget=-1)
+
+        for att in atts:
+            att.invalidate_recordset()
+        synced = sum(1 for att in atts if att.store_fname.startswith('s3://'))
+        self.assertEqual(synced, 2)
+
     def test_sync_ids_from_s3_registers_failure_on_client_error_instead_of_blanking(self):
         bucket, store = self._patch_bucket()
         attach = self.env['ir.attachment'].create({'name': 'flaky', 'raw': b'flaky content'})
@@ -1454,6 +1529,52 @@ class TestS3Filestore(TransactionCase):
         attach.invalidate_recordset()
         self.assertEqual(attach.store_fname, original_store_fname)
         self.assertEqual(attach.checksum, original_checksum)
+
+    def test_sync_ids_to_s3_does_not_retain_the_payload_in_cache_after_success(self):
+        """Once an attachment is synced, its payload must not still be resident.
+
+        browse(ids) scopes prefetch to the whole batch, and a singleton
+        iterated out of it inherits that scope rather than narrowing it: the
+        first field access would then compute every pending attachment's
+        payload (raw and its db_datas dependency) in one shot, holding the
+        whole batch in env.cache before a single byte is uploaded. A db-backed
+        attachment exercises db_datas too, not just raw.
+        """
+        self._patch_bucket()
+        self.icp.set_param('ir_attachment.location', 'db')
+        attach = self.env['ir.attachment'].create({'name': 'dbstored', 'raw': b'db content'})
+        self.icp.set_param('ir_attachment.location', 's3')
+        raw_field = attach._fields['raw']
+        db_datas_field = attach._fields['db_datas']
+
+        failures, _skipped = self.env['ir.attachment']._sync_ids_to_s3(self.env, [attach.id])
+
+        self.assertEqual(failures, [])
+        self.assertFalse(self.env.cache.contains(attach, raw_field))
+        self.assertFalse(self.env.cache.contains(attach, db_datas_field))
+
+    def test_sync_ids_to_s3_does_not_retain_the_payload_in_cache_after_skip(self):
+        """The skip path (an unreadable source) must also release the payload.
+
+        write()'s own modified() call happens to invalidate both fields on the
+        success path, but the skip path returns before write() ever runs -- the
+        invalidation has to be explicit, not incidental to what write() puts in
+        its vals.
+        """
+        self._patch_bucket()
+        attach = self._create_local_attachment('dangling', b'real content')
+        raw_field = attach._fields['raw']
+        db_datas_field = attach._fields['db_datas']
+
+        with patch.object(
+            type(self.env['ir.attachment']), '_file_read', autospec=True, return_value=b''
+        ):
+            failures, skipped = self.env['ir.attachment']._sync_ids_to_s3(self.env, [attach.id])
+
+        self.assertEqual(skipped, [attach.id])
+        self.assertEqual([f[0] for f in failures], [attach.id])
+        self.assertFalse(self.env.cache.contains(attach, raw_field))
+        self.assertFalse(self.env.cache.contains(attach, db_datas_field))
 
     def test_sync_runs_without_triggering_documents_recomputes(self):
         """The relocation must not look like a content change.
@@ -1505,6 +1626,45 @@ class TestS3Filestore(TransactionCase):
         self.assertIn('boom', dict(failures)[3])
         # The surviving worker's own results came back intact.
         self.assertEqual(sorted(skipped), [2, 4])
+
+    def test_dispatch_sync_chunks_abandons_a_slot_that_times_out(self):
+        """A wedged worker must not block the dispatcher forever.
+
+        _dispatch_sync_chunks() runs on the cron job's own thread, which holds
+        the ir_cron row lock for as long as the call takes. SKIP LOCKED makes
+        that contention invisible by design, so a worker that hangs must not
+        be waited on unconditionally -- the bounded wait has to let the call
+        return and report the wedged chunk as failed instead.
+        """
+        self.icp.set_param('s3_filestore.sync_chunk_timeout', '0')
+
+        class HangingExecutor:
+            def __init__(self, max_workers=None):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                return Future()  # never resolved: this is the hang
+
+            def shutdown(self, wait=True, **kwargs):
+                pass
+
+        def worker(dbname, uid, context, ids, slot):
+            self.fail("a hung slot's worker result must not be waited on")
+
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', HangingExecutor):
+            failures, skipped = self.env['ir.attachment']._dispatch_sync_chunks(
+                [1, 2, 3, 4], 2, worker)
+
+        self.assertEqual(sorted(i for i, _ in failures), [1, 2, 3, 4])
+        self.assertIn('timed out', dict(failures)[1])
+        self.assertEqual(skipped, [])
+
+    def test_get_sync_chunk_timeout_defaults_to_900(self):
+        self.assertEqual(self.env['ir.attachment']._get_sync_chunk_timeout(), 900)
+
+    def test_get_sync_chunk_timeout_honors_config(self):
+        self.icp.set_param('s3_filestore.sync_chunk_timeout', '42')
+        self.assertEqual(self.env['ir.attachment']._get_sync_chunk_timeout(), 42)
 
     def test_run_sync_chunk_turns_a_serialization_failure_into_retryable_failures(self):
         """A chunk collision must not escape the worker and abort the run.
