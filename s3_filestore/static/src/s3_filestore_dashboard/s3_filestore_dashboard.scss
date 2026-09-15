@@ -1,0 +1,30 @@
+.o_s3_filestore_dashboard {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+    /*rtl:ignore*/
+    direction: ltr;
+
+    > .o_control_panel {
+        flex: 0 0 auto;
+    }
+    > .container-fluid {
+        flex: 1 1 auto;
+        overflow-y: auto;
+    }
+
+    .o_s3_stat_value {
+        font-size: 1.75rem;
+        font-weight: 600;
+        line-height: 1.2;
+    }
+    .o_s3_stat_text {
+        font-size: $font-size-sm;
+        text-transform: uppercase;
+        letter-spacing: .02em;
+    }
+    .card:hover {
+        box-shadow: 0 .5rem 1rem rgba(0, 0, 0, .1) !important;
+    }
+}

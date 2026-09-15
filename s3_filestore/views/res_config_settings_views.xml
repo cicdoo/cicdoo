@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.s3.filestore</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[hasclass('settings')]" position="inside">
+                <div class="app_settings_block" data-string="S3 Filestore" string="S3 Filestore"
+                     data-key="s3_filestore" groups="base.group_system">
+                    <h2>S3 Filestore</h2>
+                    <div class="row mt16 o_settings_container" name="s3_filestore_setting_container">
+                        <div class="col-12 col-lg-6 o_setting_box" id="s3_filestore_storage_setting">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <label for="ir_attachment_location" string="Attachments Storage"/>
+                                <div class="text-muted">
+                                    Where Odoo stores attachment file content.
+                                </div>
+                                <div class="content-group">
+                                    <field name="ir_attachment_location" class="mt8"/>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 col-lg-6 o_setting_box" id="s3_filestore_bucket_setting"
+                             attrs="{'invisible': [('ir_attachment_location', '!=', 's3')]}">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <span class="o_form_label">S3 Bucket</span>
+                                <div class="content-group">
+                                    <div class="row mt16">
+                                        <label for="s3_filestore_bucket_name" class="col-lg-3"/>
+                                        <field name="s3_filestore_bucket_name" class="col-lg-6" placeholder="my-bucket"/>
+                                    </div>
+                                    <div class="row mt8">
+                                        <label for="s3_filestore_region" class="col-lg-3"/>
+                                        <field name="s3_filestore_region" class="col-lg-6" placeholder="eu-west-1"/>
+                                    </div>
+                                    <div class="row mt8">
+                                        <label for="s3_filestore_endpoint_url" class="col-lg-3"/>
+                                        <field name="s3_filestore_endpoint_url" class="col-lg-6"
+                                               placeholder="https://s3.amazonaws.com"/>
+                                    </div>
+                                    <div class="row mt8">
+                                        <label for="s3_filestore_key_prefix" class="col-lg-3"/>
+                                        <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
+                                    </div>
+                                    <div class="row mt8">
+                                        <label for="s3_filestore_public_url" class="col-lg-3"/>
+                                        <field name="s3_filestore_public_url" class="col-lg-6"
+                                               placeholder="https://cdn.example.com or https://pub-xxxx.r2.dev"/>
+                                    </div>
+                                    <div class="text-muted">
+                                        Only used for attachments already flagged Public in Odoo (website images,
+                                        public documents). This URL/bucket must itself be publicly readable
+                                        (e.g. a CDN or R2 public-bucket domain). Private attachments keep using
+                                        short-lived presigned URLs regardless of this setting.
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 col-lg-6 o_setting_box" id="s3_filestore_credentials_setting"
+                             attrs="{'invisible': [('ir_attachment_location', '!=', 's3')]}">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <span class="o_form_label">S3 Credentials</span>
+                                <div class="content-group">
+                                    <div class="row mt16">
+                                        <label for="s3_filestore_access_key_id" class="col-lg-3"/>
+                                        <field name="s3_filestore_access_key_id" class="col-lg-6" password="True"/>
+                                    </div>
+                                    <div class="row mt8">
+                                        <label for="s3_filestore_secret_access_key" class="col-lg-3"/>
+                                        <field name="s3_filestore_secret_access_key" class="col-lg-6" password="True"/>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 col-lg-6 o_setting_box" id="s3_filestore_sync_setting"
+                             attrs="{'invisible': [('ir_attachment_location', '!=', 's3')]}">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <label for="s3_filestore_sync_concurrency" string="Sync Concurrency"/>
+                                <div class="text-muted">
+                                    Number of attachments transferred to/from S3 in parallel per sync cron run.
+                                </div>
+                                <div class="content-group">
+                                    <field name="s3_filestore_sync_concurrency" class="mt8"/>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-12 col-lg-6 o_setting_box" id="s3_filestore_dashboard_setting">
+                            <div class="o_setting_left_pane"/>
+                            <div class="o_setting_right_pane">
+                                <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"
+                                        string="Open S3 Sync Dashboard" icon="fa-arrow-right" class="btn-link"/>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </xpath>
+        </field>
+    </record>
+</odoo>
