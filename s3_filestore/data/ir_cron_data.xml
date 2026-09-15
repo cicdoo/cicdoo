@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<odoo>
+<odoo noupdate="1">
     <record id="ir_cron_sync_to_s3" model="ir.cron">
         <field name="name">S3 Filestore: sync pending attachments</field>
         <field name="model_id" ref="base.model_ir_attachment"/>
@@ -16,6 +16,41 @@
         <field name="code">model._cron_sync_from_s3()</field>
         <field name="interval_number">15</field>
         <field name="interval_type">minutes</field>
+        <field name="active">True</field>
+    </record>
+    <!-- Trigger-only: kept active (required for _trigger() from the dashboard to
+         have any effect — ir.cron's ready-job query always requires active=True,
+         even for a pending ir_cron_trigger row) but with a huge interval and a
+         far-future nextcall so it never re-walks the whole bucket on its own; only
+         the dashboard's "Repair Metadata" button (trigger_s3_metadata_repair) ever
+         queues a run. -->
+    <record id="ir_cron_repair_s3_metadata" model="ir.cron">
+        <field name="name">S3 Filestore: repair object metadata</field>
+        <field name="model_id" ref="base.model_ir_attachment"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_repair_s3_metadata()</field>
+        <field name="interval_number">9999</field>
+        <field name="interval_type">months</field>
+        <field name="nextcall">2100-01-01 00:00:00</field>
+        <field name="active">True</field>
+    </record>
+    <!-- Weekly and genuinely scheduled, unlike ir_cron_repair_s3_metadata
+         above: repair is a remediation an admin chooses to run, but the
+         failure this detects is silent by construction, so a reconciliation
+         that only runs when someone thinks to press a button detects nothing.
+         priority 10 keeps it behind the 15-minute sync crons; it is read-only
+         and budget-bounded, so a long pass just resumes on the next slice.
+         The first run is an hour out so installing or upgrading the module
+         does not immediately queue a full bucket walk in the same worker. -->
+    <record id="ir_cron_reconcile_s3" model="ir.cron">
+        <field name="name">S3 Filestore: reconcile database against bucket</field>
+        <field name="model_id" ref="base.model_ir_attachment"/>
+        <field name="state">code</field>
+        <field name="code">model._cron_reconcile_s3()</field>
+        <field name="interval_number">7</field>
+        <field name="interval_type">days</field>
+        <field name="priority">10</field>
+        <field name="nextcall" eval="(DateTime.now() + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')"/>
         <field name="active">True</field>
     </record>
     <record id="ir_cron_refresh_stats" model="ir.cron">

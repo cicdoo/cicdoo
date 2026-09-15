@@ -1,4 +1,19 @@
 .o_s3_filestore_dashboard {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+    /*rtl:ignore*/
+    direction: ltr;
+
+    > .o_control_panel {
+        flex: 0 0 auto;
+    }
+    > .container-fluid {
+        flex: 1 1 auto;
+        overflow-y: auto;
+    }
+
     .o_s3_stat_value {
         font-size: 1.75rem;
         font-weight: 600;

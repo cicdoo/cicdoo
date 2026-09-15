@@ -7,6 +7,8 @@
                 <div class="d-grid gap-2 d-sm-flex">
                     <button class="btn btn-primary" t-on-click="onSyncNow">Sync Now</button>
                     <button class="btn btn-outline-primary" t-on-click="onSyncBack">Sync Back to Local</button>
+                    <button class="btn btn-outline-primary" t-on-click="onRepairMetadata">Repair Metadata</button>
+                    <button class="btn btn-outline-primary" t-on-click="onCheckConsistency">Check Consistency</button>
                     <button class="btn btn-outline-secondary" t-on-click="onRecomputeStats">Recompute Stats</button>
                     <button class="btn btn-secondary" t-on-click="load">Refresh</button>
                 </div>
@@ -83,10 +85,39 @@
                             </div>
                         </div>
                     </div>
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm"
+                             title="Binary attachments with no payload, such as stale image variants. There is nothing to store, so they are neither pending nor synced.">
+                            <div class="card-body o_s3_stat text-center">
+                                <i class="fa fa-minus-circle fa-lg text-muted mb-2"/>
+                                <div class="o_s3_stat_value" t-esc="state.data.empty_count"/>
+                                <div class="o_s3_stat_text text-muted">Empty</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <div class="card h-100 shadow-sm"
+                             title="Attachments whose stored object is not in the bucket. Their data cannot be recovered from here; restore from a backup.">
+                            <div class="card-body o_s3_stat text-center">
+                                <i t-attf-class="fa fa-unlink fa-lg mb-2 #{state.data.reconcile_missing_count ? 'text-danger' : 'text-muted'}"/>
+                                <div t-attf-class="o_s3_stat_value #{state.data.reconcile_missing_count ? 'text-danger' : ''}"
+                                     t-esc="state.data.reconcile_missing_count"/>
+                                <div class="o_s3_stat_text text-muted">Missing on S3</div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
                 <div class="mt-4">
                     <div class="d-flex justify-content-between align-items-center mb-1">
-                        <label class="mb-0">Sync progress</label>
+                        <label class="mb-0">
+                            Sync progress
+                            <span class="text-muted small">
+                                (<t t-esc="state.data.synced_count"/> of
+                                <t t-esc="state.data.syncable_count"/> that can be stored<t
+                                    t-if="state.data.empty_count">, <t
+                                    t-esc="state.data.empty_count"/> empty</t>)
+                            </span>
+                        </label>
                         <span t-attf-class="badge #{state.data.sync_state === 'blocked' ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.sync_state"/>
                     </div>
                     <div class="progress"
@@ -144,6 +175,84 @@
                     </span>
                     <span t-if="state.data.sync_back_finished_at">
                         Finished: <t t-esc="state.data.sync_back_finished_at"/>
+                    </span>
+                </div>
+                <div class="alert alert-danger mt-3" role="alert" t-if="state.data.repair_last_error">
+                    <t t-esc="state.data.repair_last_error"/>
+                </div>
+                <div class="mt-4">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="mb-0">Metadata repair status</label>
+                        <span t-attf-class="badge #{['blocked', 'failed'].includes(state.data.repair_state) ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.repair_state"/>
+                    </div>
+                    <div class="text-muted small">
+                        <t t-esc="state.data.repair_checked_count"/> object(s) checked,
+                        <t t-esc="state.data.repair_fixed_count"/> rewritten,
+                        <t t-esc="state.data.repair_failed_count"/> failed,
+                        <t t-esc="state.data.repair_skipped_count"/> skipped (too large to copy),
+                        <t t-esc="state.data.repair_missing_count"/> missing
+                    </div>
+                    <div class="mt-2" t-if="state.data.repair_active_files.length">
+                        <div class="text-muted small mb-1">
+                            <t t-esc="state.data.repair_active_files.length"/> thread(s) repairing now:
+                        </div>
+                        <ul class="list-unstyled small mb-0">
+                            <li t-foreach="state.data.repair_active_files" t-as="f" t-key="f.slot">
+                                #<t t-esc="f.slot"/>: <strong t-esc="f.name"/>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-3 text-muted small mt-2">
+                    <span t-if="state.data.repair_started_at">
+                        Started: <t t-esc="state.data.repair_started_at"/>
+                    </span>
+                    <span t-if="state.data.repair_finished_at">
+                        Finished: <t t-esc="state.data.repair_finished_at"/>
+                    </span>
+                </div>
+                <div class="mt-4">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="mb-0">Consistency check</label>
+                        <span t-attf-class="badge #{['blocked', 'failed'].includes(state.data.reconcile_state) ? 'text-bg-warning' : 'text-bg-secondary'}" t-esc="state.data.reconcile_state"/>
+                    </div>
+                    <div class="text-muted small">
+                        <t t-esc="state.data.reconcile_checked_count"/> key(s) checked,
+                        <t t-esc="state.data.reconcile_missing_count"/> missing,
+                        <t t-esc="state.data.reconcile_orphan_count"/> orphaned,
+                        <t t-esc="state.data.reconcile_out_of_prefix_count"/> outside the current key prefix,
+                        <t t-esc="state.data.reconcile_failed_count"/> could not be checked
+                    </div>
+                    <div class="alert alert-danger mt-2" role="alert"
+                         t-if="state.data.reconcile_missing_count">
+                        <strong><t t-esc="state.data.reconcile_missing_count"/> attachment(s) point at
+                        objects that are not in the bucket.</strong>
+                        Their data cannot be recovered from S3 — restore from a backup.
+                        <pre class="small mb-0 mt-2" t-if="state.data.reconcile_missing_sample"
+                             t-esc="state.data.reconcile_missing_sample"/>
+                    </div>
+                    <div class="alert alert-warning mt-2" role="alert"
+                         t-if="state.data.reconcile_orphan_count">
+                        <t t-esc="state.data.reconcile_orphan_count"/> object(s) in the bucket are not
+                        referenced by any attachment. They are only reported, never deleted.
+                        <t t-if="state.data.reconcile_shared_bucket_risk">
+                            No key prefix is configured, so if this bucket is shared with another
+                            database, that database's objects are counted here too.
+                        </t>
+                        <pre class="small mb-0 mt-2" t-if="state.data.reconcile_orphan_sample"
+                             t-esc="state.data.reconcile_orphan_sample"/>
+                    </div>
+                    <div class="alert alert-warning mt-2" role="alert"
+                         t-if="state.data.reconcile_last_error">
+                        <t t-esc="state.data.reconcile_last_error"/>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap gap-3 text-muted small mt-2">
+                    <span t-if="state.data.reconcile_started_at">
+                        Started: <t t-esc="state.data.reconcile_started_at"/>
+                    </span>
+                    <span t-if="state.data.reconcile_finished_at">
+                        Finished: <t t-esc="state.data.reconcile_finished_at"/>
                     </span>
                 </div>
             </div>
