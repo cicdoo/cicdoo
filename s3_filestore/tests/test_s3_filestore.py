@@ -94,6 +94,29 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('s3_filestore.public_max_age', '')
         self.addCleanup(self.icp.set_param, 'ir_attachment.location', 'file')
 
+    def _run_postcommit(self):
+        """Run the callbacks _file_delete() deferred to commit.
+
+        A TransactionCase never commits, so without this the reclaim simply
+        never happens. The callback also opens its own cursor on purpose --
+        it has to read committed state to count references honestly -- and a
+        fresh cursor would see none of the rows a test just created, so it is
+        pointed back at the test cursor here. The wrapper keeps that cursor
+        open: Cursor.__exit__ would close the one the test still needs.
+        """
+        cr = self.env.cr
+
+        class _KeepOpen:
+            def __enter__(self):
+                return cr
+
+            def __exit__(self, *args):
+                return False
+
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.db_connect') as connect:
+            connect.return_value.cursor.return_value = _KeepOpen()
+            cr.postcommit.run()
+
     def _patch_bucket(self):
         store = {}
         content_types = {}
@@ -418,8 +441,25 @@ class TestS3Filestore(TransactionCase):
         key = a1.store_fname[len('s3://'):]
         self.assertIn(key, store)
         a1.unlink()
+        self._run_postcommit()
         self.assertIn(key, store, "still referenced by a2, must not be deleted")
         a2.unlink()
+        self._run_postcommit()
+        self.assertNotIn(key, store)
+
+    def test_file_delete_is_deferred_until_commit(self):
+        """An uncommitted unlink must leave the object alone.
+
+        The row can still come back -- anything later in the transaction may
+        raise -- and unlike the local filestore, which only marks a file for a
+        later GC pass, the S3 delete cannot be undone.
+        """
+        bucket, store = self._patch_bucket()
+        attach = self.env['ir.attachment'].create({'name': 'a', 'raw': b'data'})
+        key = attach.store_fname[len('s3://'):]
+        attach.unlink()
+        self.assertIn(key, store, "must survive until the transaction commits")
+        self._run_postcommit()
         self.assertNotIn(key, store)
 
     def test_missing_bucket_config_raises_user_error(self):
@@ -546,6 +586,31 @@ class TestS3Filestore(TransactionCase):
             self.env['ir.attachment'].trigger_s3_sync()
             result = self.env['ir.attachment'].trigger_s3_sync()
         self.assertTrue(result['already_running'])
+
+    def test_trigger_s3_sync_rejects_an_archived_cron(self):
+        """An undeliverable trigger must fail loudly and leave no state behind.
+
+        ir.cron._trigger() silently discards the request when the cron is
+        archived, so without this guard the dashboard reports success, nothing
+        runs, and sync_state is left at 'running' -- which then makes every
+        retry return already_running until it goes stale an hour later.
+        """
+        self.env.ref('s3_filestore.ir_cron_sync_to_s3').sudo().active = False
+        before = self.icp.get_param('s3_filestore.sync_state')
+        with self.assertRaises(UserError):
+            self.env['ir.attachment'].trigger_s3_sync()
+        self.assertEqual(
+            self.icp.get_param('s3_filestore.sync_state'), before,
+            "a refused trigger must not leave the sync wedged at 'running'")
+
+    def test_refresh_s3_stats_now_runs_inline(self):
+        """Stats must not depend on a cron: they are what diagnoses a dead cron."""
+        self.env.ref('s3_filestore.ir_cron_refresh_stats').sudo().active = False
+        self.icp.set_param('s3_filestore.stats_total_count', '999')
+        with patch('odoo.addons.base.models.ir_cron.ir_cron._trigger') as mock_trigger:
+            self.env['ir.attachment'].refresh_s3_stats_now()
+        mock_trigger.assert_not_called()
+        self.assertNotEqual(self.icp.get_param('s3_filestore.stats_total_count'), '999')
 
     def test_get_s3_sync_status_requires_group_system(self):
         user = self.env['res.users'].create({
@@ -1168,6 +1233,24 @@ class TestS3Filestore(TransactionCase):
         self.assertFalse(Attachment._find_by_s3_public_url('https://evil.example.com/' + key))
         self.assertFalse(Attachment._find_by_s3_public_url('https://cdn.example.com/etc/passwd'))
         self.assertFalse(Attachment._find_by_s3_public_url(''))
+
+    def test_public_url_without_a_scheme_is_normalized(self):
+        """A bare hostname is what admins type, and it breaks both consumers.
+
+        _get_s3_public_url() would build a relative URL that resolves against
+        the Odoo host instead of the CDN, and _find_by_s3_public_url() -- which
+        matches on (scheme, netloc) -- could never fire, silently disabling the
+        editor's placeholder-corruption guard.
+        """
+        self._patch_bucket()
+        attach = self._public_image(raw=SVG_BYTES, mimetype='image/svg+xml', name='logo.svg')
+        key = attach.store_fname[len('s3://'):]
+        self.icp.set_param('s3_filestore.public_url', 'cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        self.assertEqual(
+            Attachment._get_s3_public_url(key), 'https://cdn.example.com/' + key)
+        self.assertEqual(
+            Attachment._find_by_s3_public_url('https://cdn.example.com/' + key), attach)
 
     # -- misc fields/actions ------------------------------------------------
 

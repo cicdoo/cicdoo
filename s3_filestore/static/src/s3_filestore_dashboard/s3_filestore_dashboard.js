@@ -72,10 +72,15 @@ class S3FilestoreDashboard extends Component {
     }
 
     async onRecomputeStats() {
-        await this.orm.call("ir.attachment", "refresh_s3_stats_now", []);
+        // refresh_s3_stats_now() recomputes in the request rather than
+        // queueing a cron, so the reload below already sees the new numbers.
+        const ok = await this.orm.call("ir.attachment", "refresh_s3_stats_now", []);
+        await this.load();
         this.notification.add(
-            "Recompute scheduled — numbers will update within a minute, click Refresh shortly.",
-            { type: "success" }
+            ok
+                ? "Statistics recomputed."
+                : "Could not recompute the statistics — the previous numbers are still shown.",
+            { type: ok ? "success" : "warning" }
         );
     }
 }

@@ -189,12 +189,32 @@ class IrAttachment(models.Model):
         )
 
     @api.model
-    def _get_s3_public_url(self, key):
+    def _get_s3_public_base(self):
+        """The configured public/CDN base, with a scheme, or None.
+
+        A bare hostname is what an admin naturally types into the setting, and
+        it silently breaks both of its consumers: the redirect target becomes
+        a *relative* URL that the browser resolves against the Odoo host, and
+        _find_by_s3_public_url() -- which compares (scheme, netloc) -- can
+        never match, because urlsplit('fs.example.com') puts the whole thing
+        in `path` and leaves scheme and netloc empty. Normalising in one place
+        keeps those two readings of the same parameter from diverging.
+        """
         icp = self.env['ir.config_parameter'].sudo()
-        base = icp.get_param('s3_filestore.public_url')
+        base = (icp.get_param('s3_filestore.public_url') or '').strip()
         if not base:
             return None
-        return base.rstrip('/') + '/' + key
+        base = base.rstrip('/')
+        if not urlsplit(base).scheme:
+            base = 'https://' + base.lstrip('/')
+        return base
+
+    @api.model
+    def _get_s3_public_url(self, key):
+        base = self._get_s3_public_base()
+        if not base:
+            return None
+        return base + '/' + key
 
     def _get_s3_redirect_url(self):
         """The URL ``models/ir_http.py`` should redirect this S3-stored
@@ -301,11 +321,11 @@ class IrAttachment(models.Model):
         """
         if not url:
             return self.browse()
-        base = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.public_url')
+        base = self._get_s3_public_base()
         if not base:
             return self.browse()
 
-        base_split = urlsplit(base.rstrip('/'))
+        base_split = urlsplit(base)
         url_split = urlsplit(url)
         if (url_split.scheme, url_split.netloc) != (base_split.scheme, base_split.netloc):
             return self.browse()
@@ -390,6 +410,37 @@ class IrAttachment(models.Model):
             return True
         elapsed = (fields.Datetime.now() - fields.Datetime.from_string(started_at)).total_seconds()
         return elapsed > self._get_sync_stale_timeout()
+
+    @api.model
+    def _trigger_cron(self, xmlid):
+        """Queue ``xmlid`` to run as soon as the cron worker picks it up.
+
+        ir.cron._trigger() cannot report that it did nothing, and on an
+        inactive cron it does exactly that: _trigger_list() drops every
+        requested moment that is not strictly in the future ("skip triggers
+        that would be ignored"), and _trigger() asks for `now`, so no
+        ir_cron_trigger row is written and no error is raised. A whole
+        deployment can therefore have a dashboard whose every button returns
+        200 while nothing ever runs -- which is the shape of the defect this
+        guard exists for.
+
+        Callers must invoke this *before* writing any `*_state = 'running'`
+        parameter: raising afterwards would leave a state nothing can clear
+        until it goes stale (an hour, by default), so every later attempt
+        short-circuits on `already_running` and the failure compounds itself.
+        """
+        cron = self.env.ref(xmlid, raise_if_not_found=False)
+        if not cron:
+            raise UserError(_(
+                "The scheduled action %s is missing. Upgrade the S3 Filestore module "
+                "to recreate it.", xmlid))
+        if not cron.sudo().active:
+            raise UserError(_(
+                "The scheduled action \"%s\" is archived, so this job cannot be queued: "
+                "Odoo silently discards triggers for inactive scheduled actions. Re-activate "
+                "it under Settings > Technical > Scheduled Actions and try again.",
+                cron.sudo().name))
+        cron.sudo()._trigger()
 
     @api.model
     def _get_s3_cors_origins(self):
@@ -1438,6 +1489,8 @@ class IrAttachment(models.Model):
         if icp.get_param('s3_filestore.repair_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.repair_started_at'):
             return {'already_running': True}
+        # Before the state writes: see _trigger_cron().
+        self._trigger_cron('s3_filestore.ir_cron_repair_s3_metadata')
         icp.set_param('s3_filestore.repair_state', 'running')
         icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
         icp.set_param('s3_filestore.repair_failed_count', '0')
@@ -1448,7 +1501,6 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.repair_missing_count', '0')
         icp.set_param('s3_filestore.repair_last_id', '0')
         icp.set_param('s3_filestore.repair_synced_last_id', '0')
-        self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
         return {'already_running': False}
 
     # -- consistency reconciliation ---------------------------------------
@@ -1794,6 +1846,8 @@ class IrAttachment(models.Model):
         if icp.get_param('s3_filestore.reconcile_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.reconcile_started_at'):
             return {'already_running': True}
+        # Before the state writes: see _trigger_cron().
+        self._trigger_cron('s3_filestore.ir_cron_reconcile_s3')
         icp.set_param('s3_filestore.reconcile_state', 'running')
         icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
         icp.set_param('s3_filestore.reconcile_last_error', '')
@@ -1805,7 +1859,6 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.reconcile_missing_sample', '')
         icp.set_param('s3_filestore.reconcile_orphan_sample', '')
         icp.set_param('s3_filestore.reconcile_last_key', '')
-        self.env.ref('s3_filestore.ir_cron_reconcile_s3')._trigger()
         return {'already_running': False}
 
     # -- dashboard stats ------------------------------------------------------
@@ -1915,9 +1968,23 @@ class IrAttachment(models.Model):
 
     @api.model
     def refresh_s3_stats_now(self):
+        """Recompute the dashboard counters now, in this request.
+
+        Deliberately not a _trigger_cron() call. The counters are what an
+        admin reads to decide whether anything is wrong, so routing them
+        through the cron makes them unavailable in exactly the situation they
+        are needed: with the scheduled actions archived, the dashboard kept
+        serving a snapshot taken before S3 was even enabled -- "0 pending"
+        while 53 attachments were waiting -- and the button that should have
+        corrected it was the one that could not run.
+
+        _refresh_s3_stats() is a handful of COUNTs over ir_attachment, which
+        is the same work the cron does, and _safe() keeps a failed refresh
+        from aborting the request.
+        """
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
-        self.env.ref('s3_filestore.ir_cron_refresh_stats')._trigger()
+        return self._refresh_s3_stats_safe()
 
     @api.model
     def get_s3_sync_status(self):
@@ -1997,11 +2064,12 @@ class IrAttachment(models.Model):
         if icp.get_param('s3_filestore.sync_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.sync_started_at'):
             return {'already_running': True}
+        # Before the state writes: see _trigger_cron().
+        self._trigger_cron('s3_filestore.ir_cron_sync_to_s3')
         icp.set_param('s3_filestore.sync_state', 'running')
         icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
         icp.set_param('s3_filestore.sync_failed_count', '0')
         icp.set_param('s3_filestore.sync_last_error', '')
-        self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
         return {'already_running': False}
 
     @api.model
@@ -2017,11 +2085,12 @@ class IrAttachment(models.Model):
         if icp.get_param('s3_filestore.sync_back_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.sync_back_started_at'):
             return {'already_running': True}
+        # Before the state writes: see _trigger_cron().
+        self._trigger_cron('s3_filestore.ir_cron_sync_from_s3')
         icp.set_param('s3_filestore.sync_back_state', 'running')
         icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
         icp.set_param('s3_filestore.sync_back_failed_count', '0')
         icp.set_param('s3_filestore.sync_back_last_error', '')
-        self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
         return {'already_running': False}
 
     # -- storage backend ------------------------------------------------------
@@ -2194,7 +2263,49 @@ class IrAttachment(models.Model):
             # object. _sync_ids() reclaims it once the row is safely written.
             return
 
-        self._delete_s3_object_if_unreferenced(fname)
+        self._schedule_s3_object_reclaim(fname)
+
+    @api.model
+    def _schedule_s3_object_reclaim(self, fname):
+        """Delete the object behind ``fname``, but only once the transaction commits.
+
+        Deleting inline is not safe here, and the local filestore is the
+        reason why: core's _file_delete() only *marks* a file for a later GC
+        pass, so an aborted transaction costs nothing -- the row still points
+        at bytes that are still there. The S3 branch has no checklist, so an
+        inline delete is immediate and irreversible, while the refcount SELECT
+        that authorises it reads uncommitted state. _set_attachment_data()
+        writes the new store_fname before calling _file_delete() on the old
+        one, so the count is legitimately 0 -- and if anything later in that
+        same transaction raises, the write is rolled back, the row reverts to
+        the old pointer, and the object it names is gone.
+
+        assetsbundle.py:237 calls _file_delete() on every asset-bundle
+        rebuild, so this is a hot path, not a corner case.
+
+        postcommit callbacks run after the cursor closes, so the refcount has
+        to be re-read on a fresh one -- which is what makes the check
+        meaningful in the first place: it then sees committed state, and any
+        row that survived the transaction is counted.
+        """
+        assert isinstance(self, IrAttachment)
+        dbname = self.env.cr.dbname
+        uid = self.env.uid
+
+        def reclaim():
+            try:
+                with db_connect(dbname).cursor() as cr:
+                    env = api.Environment(cr, uid, {})
+                    env['ir.attachment']._delete_s3_object_if_unreferenced(fname)
+            except Exception:
+                # The transaction is already committed; raising here would
+                # surface a delete failure as a failure of whatever work
+                # happened to commit alongside it. An object left behind is a
+                # leak the reconciliation cron reports as an orphan.
+                _logger.warning(
+                    "S3 filestore: could not reclaim %s after commit", fname, exc_info=True)
+
+        self.env.cr.postcommit.add(reclaim)
 
     @api.model
     def _delete_s3_object_if_unreferenced(self, fname):

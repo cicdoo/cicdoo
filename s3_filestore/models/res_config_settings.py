@@ -1,4 +1,6 @@
-from odoo import fields, models
+from urllib.parse import urlsplit
+
+from odoo import api, fields, models
 
 
 class ResConfigSettings(models.TransientModel):
@@ -28,3 +30,19 @@ class ResConfigSettings(models.TransientModel):
     s3_filestore_sync_concurrency = fields.Integer(
         string="Sync Concurrency", config_parameter='s3_filestore.sync_concurrency',
         default=4, groups='base.group_system')
+
+    @api.onchange('s3_filestore_public_url')
+    def _onchange_s3_filestore_public_url(self):
+        """Give a bare hostname the scheme its two consumers both require.
+
+        A value like ``cdn.example.com`` looks right in the form and is wrong
+        everywhere it is used: the redirect it builds is relative (so the
+        browser resolves it against the Odoo host) and the reverse lookup that
+        matches on (scheme, netloc) never fires. ir.attachment normalises on
+        read too -- this just means the admin sees what was actually stored.
+        """
+        for record in self:
+            base = (record.s3_filestore_public_url or '').strip().rstrip('/')
+            if base and not urlsplit(base).scheme:
+                base = 'https://' + base.lstrip('/')
+            record.s3_filestore_public_url = base or False
