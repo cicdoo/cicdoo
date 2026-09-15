@@ -2233,6 +2233,48 @@ class TestS3Filestore(TransactionCase):
         # The cursor moved, so the next slice starts after the first object.
         self.assertNotEqual(self.icp.get_param('s3_filestore.repair_last_id'), '0')
 
+    def test_repair_metadata_loop_triggers_before_final_commit_on_budget(self):
+        """The resume trigger must land in the same commit as the progress
+        it resumes: an OS-level kill between an early commit and a later
+        _trigger() would strand the run with progress saved but nothing left
+        to resume it, exactly like _cron_sync_to_s3/_cron_sync_from_s3/
+        _cron_reconcile_s3 already avoid by triggering before their final
+        commit."""
+        self._patch_bucket()
+        self._s3_attachment('a.css', b'.a{}', 'text/css')
+        self.icp.set_param('s3_filestore.sync_concurrency', '1')
+
+        calls = []
+        with patch.object(self.env.cr, 'commit', side_effect=lambda: calls.append('commit')), \
+                patch('odoo.addons.base.models.ir_cron.IrCron._trigger',
+                      side_effect=lambda *a, **kw: calls.append('trigger')):
+            self.env['ir.attachment']._cron_repair_s3_metadata(batch_size=1, time_budget=-1)
+
+        trigger_idx = calls.index('trigger')
+        last_commit_idx = max(i for i, c in enumerate(calls) if c == 'commit')
+        self.assertLess(trigger_idx, last_commit_idx)
+
+    def test_repair_synced_loop_triggers_before_final_commit_on_budget(self):
+        """Same ordering requirement as
+        test_repair_metadata_loop_triggers_before_final_commit_on_budget, for
+        the legacy s3_synced repair loop."""
+        self._patch_bucket()
+        Attachment = type(self.env['ir.attachment'])
+
+        calls = []
+        with patch.object(Attachment, '_get_repair_batch', return_value=[]), \
+                patch.object(Attachment, '_get_synced_repair_batch',
+                             return_value=[(1, 'fake_store_fname', 'deadbeef')]), \
+                patch.object(Attachment, '_repair_synced_flags'), \
+                patch.object(self.env.cr, 'commit', side_effect=lambda: calls.append('commit')), \
+                patch('odoo.addons.base.models.ir_cron.IrCron._trigger',
+                      side_effect=lambda *a, **kw: calls.append('trigger')):
+            self.env['ir.attachment']._cron_repair_s3_metadata(time_budget=-1)
+
+        trigger_idx = calls.index('trigger')
+        last_commit_idx = max(i for i, c in enumerate(calls) if c == 'commit')
+        self.assertLess(trigger_idx, last_commit_idx)
+
     def test_repair_dispatches_chunks_by_concurrency(self):
         bucket, _ = self._patch_bucket()
         keys = [
@@ -2774,6 +2816,34 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'done')
         self.assertFalse(self.icp.get_param('s3_filestore.reconcile_last_key'))
         self.assertTrue(self.icp.get_param('s3_filestore.reconcile_finished_at'))
+
+    def test_reconcile_cron_resets_counters_between_automatic_passes(self):
+        """The weekly cron re-invokes _cron_reconcile_s3() directly, never
+        through trigger_s3_reconcile() -- so a fresh automatic pass must reset
+        its own counters/samples instead of relying on that RPC. Without the
+        reset, a still-orphaned key found again on the next pass piles up on
+        top of the previous pass's count and sample line instead of replacing
+        them.
+        """
+        bucket, store = self._patch_bucket()
+        self._seed_bucket_from_db(store)
+        orphan_key = 'ab/' + 'e' * 40
+        store[orphan_key] = b'still nobody references me'
+
+        self._run_reconcile()
+        self.assertEqual(self.icp.get_param('s3_filestore.reconcile_state'), 'done')
+        self.assertEqual(self._reconcile_count('orphan'), 1)
+        first_checked = self._reconcile_count('checked')
+
+        # A second, fully automatic pass -- not through trigger_s3_reconcile().
+        self._run_reconcile()
+
+        self.assertEqual(self._reconcile_count('orphan'), 1)
+        self.assertEqual(self._reconcile_count('checked'), first_checked)
+        sample_lines = [
+            line for line in
+            self.icp.get_param('s3_filestore.reconcile_orphan_sample').split('\n') if line]
+        self.assertEqual(sample_lines, [orphan_key])
 
     def test_reconcile_blocked_when_neutralized(self):
         self._patch_bucket()

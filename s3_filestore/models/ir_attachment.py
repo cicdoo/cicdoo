@@ -1384,8 +1384,8 @@ class IrAttachment(models.Model):
                     cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
                 ):
                     self._clear_sync_progress_slots('s3_filestore.repair')
-                    self.env.cr.commit()
                     self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+                    self.env.cr.commit()
                     return
 
             # -- s3_synced repair for legacy dangling pointers -------------
@@ -1398,12 +1398,13 @@ class IrAttachment(models.Model):
                 self._repair_synced_flags(self.env, batch)
                 synced_last_id = max(row[0] for row in batch)
                 icp.set_param('s3_filestore.repair_synced_last_id', str(synced_last_id))
-                self.env.cr.commit()
                 if time.time() - start > time_budget or (
                     cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
                 ):
                     self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
+                    self.env.cr.commit()
                     return
+                self.env.cr.commit()
         except Exception as e:
             icp.set_param('s3_filestore.repair_state', 'failed')
             icp.set_param('s3_filestore.repair_last_error', repr(e))
@@ -1665,6 +1666,13 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.reconcile_state', 'running')
         if not was_running:
             icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
+            icp.set_param('s3_filestore.reconcile_checked_count', '0')
+            icp.set_param('s3_filestore.reconcile_missing_count', '0')
+            icp.set_param('s3_filestore.reconcile_orphan_count', '0')
+            icp.set_param('s3_filestore.reconcile_out_of_prefix_count', '0')
+            icp.set_param('s3_filestore.reconcile_failed_count', '0')
+            icp.set_param('s3_filestore.reconcile_missing_sample', '')
+            icp.set_param('s3_filestore.reconcile_orphan_sample', '')
         start = time.time()
         if batch_size is None:
             batch_size = int(icp.get_param(
