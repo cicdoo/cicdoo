@@ -1,11 +1,12 @@
 import logging
+import os
+import shutil
 
 from werkzeug.exceptions import NotFound
 
 from odoo import _, http
 from odoo.exceptions import AccessError
 from odoo.http import request
-from odoo.tools.binary import BinaryBytes
 from odoo.addons.mail.controllers.thread import ThreadController
 from odoo.addons.mail.tools.discuss import add_guest_to_context, Store
 
@@ -119,15 +120,20 @@ class ChunkUploadController(ThreadController):
         max_size = self._max_upload_size()
         new_total = (session.total_bytes or 0) + len(data)
         if new_total > max_size:
+            session._cleanup_spool()
             session.chunk_ids.unlink()
             session.write({'state': 'failed'})
             return request.make_json_response(
                 {'error': 'Upload exceeds the maximum allowed file size'}, status=413)
 
+        os.makedirs(session._spool_dir(), exist_ok=True)
+        with open(os.path.join(session._spool_dir(), str(chunk_index)), 'wb') as chunk_file:
+            chunk_file.write(data)
+
         request.env['chunk.upload.chunk'].sudo().create({
             'session_id': session.id,
             'chunk_index': chunk_index,
-            'data': BinaryBytes(data),
+            'chunk_size': len(data),
         })
         session.write({
             'received_chunks': session.received_chunks + 1,
@@ -172,7 +178,12 @@ class ChunkUploadController(ThreadController):
                 )
             }
 
-        raw_data = b''.join(chunk.data or b'' for chunk in chunks)
+        spool_dir = session._spool_dir()
+        chunk_data = []
+        for chunk in chunks:
+            with open(os.path.join(spool_dir, str(chunk.chunk_index)), 'rb') as chunk_file:
+                chunk_data.append(chunk_file.read())
+        raw_data = b''.join(chunk_data)
 
         # Build linkage from the SESSION (authorised at init), never from the
         # client. Mirrors /mail/attachment/upload.
@@ -196,10 +207,12 @@ class ChunkUploadController(ThreadController):
         except Exception:
             _logger.exception('Failed to create attachment from chunked upload (session %s)', session_token)
             session.write({'state': 'failed'})
+            session._cleanup_spool()
             return {'error': 'Failed to assemble attachment. See server logs for details.'}
 
         # Mark session complete and delete chunk data
         session.write({'state': 'complete'})
+        session._cleanup_spool()
         session.chunk_ids.unlink()
 
         store = Store().add(
@@ -222,6 +235,7 @@ class ChunkUploadController(ThreadController):
             ('session_token', '=', session_token),
         ], limit=1)
         if session:
+            session._cleanup_spool()
             session.chunk_ids.unlink()
             session.unlink()
         return {'status': 'aborted'}

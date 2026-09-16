@@ -1,7 +1,10 @@
+import os
+import shutil
 import uuid
 from datetime import timedelta
 
 from odoo import api, fields, models
+from odoo.tools import config
 
 
 class ChunkUploadSession(models.Model):
@@ -34,6 +37,17 @@ class ChunkUploadSession(models.Model):
     ], default='in_progress', required=True)
     chunk_ids = fields.One2many('chunk.upload.chunk', 'session_id', string='Chunks')
 
+    def _spool_dir(self):
+        """Local-disk directory chunk bytes are spooled to for this session,
+        instead of a DB bytea column. session_token is server-generated
+        (uuid4), so it is safe to use directly as a path segment."""
+        self.ensure_one()
+        return os.path.join(config['data_dir'], 'chunk_upload', self.env.cr.dbname, self.session_token)
+
+    def _cleanup_spool(self):
+        for session in self:
+            shutil.rmtree(session._spool_dir(), ignore_errors=True)
+
     @api.model
     def _cleanup_stale_sessions(self):
         """Scheduled action: remove non-complete sessions older than the stale
@@ -45,6 +59,7 @@ class ChunkUploadSession(models.Model):
             ('create_date', '<', cutoff),
             ('state', '!=', 'complete'),
         ])
+        stale._cleanup_spool()
         stale.chunk_ids.unlink()
         stale.unlink()
 
@@ -61,4 +76,4 @@ class ChunkUploadChunk(models.Model):
         index=True,
     )
     chunk_index = fields.Integer(required=True)
-    data = fields.Binary(attachment=False, required=True)
+    chunk_size = fields.Integer(required=True)
