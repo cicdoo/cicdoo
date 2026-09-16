@@ -3140,3 +3140,24 @@ class TestS3Filestore(TransactionCase):
         self.env['ir.attachment']._sync_ids_from_s3(self.env, attach.ids)
         attach.invalidate_recordset()
         self.assertFalse(attach.s3_synced)
+
+    def test_find_by_public_url_only_resolves_public_attachments(self):
+        """Security: the sudo()+res_field resolver must only ever return a
+        PUBLIC attachment. A private object's key must not resolve, even though
+        public_url would address it, so it cannot be inlined via the editor
+        remote-url path."""
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Att = self.env['ir.attachment']
+        public_att = Att.create({'name': 'p.bin', 'raw': b'public-bytes', 'public': True})
+        private_att = Att.create({'name': 's.bin', 'raw': b'secret-bytes', 'public': False})
+
+        pub_key = public_att.store_fname[len('s3://'):]
+        priv_key = private_att.store_fname[len('s3://'):]
+        pub_url = 'https://cdn.example.com/' + pub_key
+        priv_url = 'https://cdn.example.com/' + priv_key
+
+        self.assertEqual(Att._find_by_s3_public_url(pub_url), public_att)
+        self.assertFalse(
+            Att._find_by_s3_public_url(priv_url),
+            "a private attachment must not be resolvable by its public URL/key")

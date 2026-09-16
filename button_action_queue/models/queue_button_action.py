@@ -1,34 +1,18 @@
 # -*- coding: utf-8 -*-
 import json
 import logging
-import threading
 import traceback
 
-import odoo
 from odoo import api, fields, models, _
-from odoo.modules.registry import Registry
+from odoo.exceptions import AccessError
 from odoo.service.model import call_kw
 
 _logger = logging.getLogger(__name__)
 
 
-def _process_item_in_thread(dbname, queue_item_id):
-    """Run one queued item in an isolated cursor from a background thread."""
-    try:
-        with Registry(dbname).cursor() as cr:
-            env = api.Environment(cr, odoo.SUPERUSER_ID, {})
-            item = env['queue.button.action'].browse(queue_item_id)
-            if not item.exists() or item.state != 'pending':
-                return
-            item._execute_item()
-            cr.commit()
-    except Exception:
-        _logger.exception('Threaded processing failed for queue item %s', queue_item_id)
-
-
 class QueueButtonAction(models.Model):
     """Stores button-triggered method calls that should be processed in the
-    background by the scheduled action."""
+    background by the scheduled action (``ir_cron_process_queue_button_action``)."""
 
     _name = 'queue.button.action'
     _description = 'Queue Button Action'
@@ -86,64 +70,54 @@ class QueueButtonAction(models.Model):
             except Exception:
                 rec.record_ids_display = ''
 
-    # ── Registry hooks ───────────────────────────────────────────────────────
-    @api.model
-    def _disable_legacy_cron(self):
-        cron = self.env.ref(
-            'button_action_queue.ir_cron_process_queue_button_action',
-            raise_if_not_found=False,
-        )
-        if cron and cron.active:
-            cron.sudo().write({'active': False})
-
-    def _register_hook(self):
-        res = super()._register_hook()
-        try:
-            self._disable_legacy_cron()
-        except Exception:
-            _logger.warning('Could not disable legacy cron for button action queue', exc_info=True)
-        return res
-
-    # ── Async entry points ───────────────────────────────────────────────────
-    @api.model
-    def _dispatch_thread(self, queue_item_id):
-        thread = threading.Thread(
-            target=_process_item_in_thread,
-            args=(self.env.cr.dbname, queue_item_id),
-            name=f'button_action_queue_{queue_item_id}',
-            daemon=True,
-        )
-        thread.start()
-
-    def action_process_async(self):
-        """Start async processing thread(s) for pending queue records."""
-        for item in self.filtered(lambda r: r.state == 'pending'):
-            self._dispatch_thread(item.id)
-
+    # ── Create: authorise, then leave pending for the cron ───────────────────
     @api.model_create_multi
     def create(self, vals_list):
-        records = super().create(vals_list)
-        if records:
-            # Make the new queue entries visible to the background threads.
-            self.env.cr.commit()
-            records.action_process_async()
-        return records
+        # Only (model, action) pairs an administrator explicitly configured for
+        # background queuing may ever be enqueued. This is enforced here — not
+        # just in the controller — so a direct ORM/RPC create (e.g. by a system
+        # user, or any future caller) cannot smuggle in an arbitrary method.
+        # Combined with the ACL (create is system-only) and user_id being set
+        # from the authenticated session in the controller, this closes the
+        # "run any method as any user" escalation.
+        Config = self.env['button.action.queue'].sudo()
+        for vals in vals_list:
+            if not Config.is_queued(vals.get('model_name'), vals.get('action_name')):
+                raise AccessError(_(
+                    'The action "%(action)s" on %(model)s is not configured for '
+                    'background queuing.',
+                    action=vals.get('action_name'),
+                    model=vals.get('model_name'),
+                ))
+        # No mid-request commit and no thread dispatch: new rows stay 'pending'
+        # and are picked up by _process_queue() on the next cron tick.
+        return super().create(vals_list)
+
+    # ── Execution (driven by ir.cron) ────────────────────────────────────────
+    @api.model
+    def _get_batch_size(self):
+        return max(1, int(self.env['ir.config_parameter'].sudo().get_param(
+            'button_action_queue.batch_size', '10')))
 
     @api.model
     def _process_queue(self):
-        """Backward-compatible hook for previously installed cron records.
+        """Cron entry point: run a bounded batch of pending items in-process.
 
-        If a legacy cron still calls this method, dispatch pending items to
-        threads instead of failing.
+        Each item is isolated by _execute_item()'s own try/except and per-item
+        commit, so one failure neither aborts the batch nor blocks the next tick.
+        Bounded by _get_batch_size() so a burst of queued actions can never
+        exhaust workers/connections (the previous design spawned one unbounded
+        daemon thread + DB connection per item).
         """
-        pending = self.search([('state', '=', 'pending')], order='create_date asc', limit=10)
-        pending.action_process_async()
+        pending = self.search(
+            [('state', '=', 'pending')], order='create_date asc', limit=self._get_batch_size())
+        for item in pending:
+            item._execute_item()
 
-    # ── Execution ────────────────────────────────────────────────────────────
     def _execute_item(self):
         self.ensure_one()
         self.sudo().write({'state': 'running'})
-        self.env.cr.commit()  # noqa: WPS420 – intentional mid-method commit
+        self.env.cr.commit()  # noqa: WPS420 – isolate this item's outcome
 
         try:
             self._run_method()
@@ -157,7 +131,12 @@ class QueueButtonAction(models.Model):
             self._notify_failure(err)
 
     def _run_method(self):
-        """Reproduce the original RPC call under the requesting user."""
+        """Reproduce the original RPC call under the requesting user.
+
+        The env is rebound to ``user_id`` so ``call_kw`` re-applies that user's
+        ACLs and record rules — the action runs with exactly the privileges the
+        requester had at click time, never as the cron's superuser.
+        """
         args = json.loads(self.args_json) if self.args_json else []
         kwargs = json.loads(self.kwargs_json) if self.kwargs_json else {}
         env = self.env(user=self.user_id.id)

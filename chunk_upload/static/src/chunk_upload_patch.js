@@ -142,10 +142,15 @@ patch(AttachmentUploadService.prototype, {
         try {
             const totalChunks = Math.ceil(file.size / chunkSize);
 
-            // 1. Initialise the upload session.
+            // 1. Initialise the upload session. Thread info is sent here (not
+            //    only at finalize) so the server can authorise the caller
+            //    against the target thread before any chunk is stored.
             const initResult = await rpc("/chunk_upload/init", {
                 filename: file.name,
                 total_chunks: totalChunks,
+                thread_model: thread?.model,
+                thread_id: thread?.id,
+                is_pending: Boolean(composer),
             });
             if (initResult.error) {
                 throw new Error(initResult.error);
