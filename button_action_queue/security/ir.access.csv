@@ -1,0 +1,7 @@
+id,name,model_id,group_id/id,operation,domain
+access_model_actions_user,model.actions user,model.actions,base.group_user,r,
+access_model_actions_manager,model.actions manager,model.actions,base.group_system,crud,
+access_button_action_queue_user,button.action.queue user,button.action.queue,base.group_user,r,
+access_button_action_queue_manager,button.action.queue manager,button.action.queue,base.group_system,crud,
+access_queue_button_action_user,queue.button.action user,queue.button.action,base.group_user,r,"[('user_id', '=', user.id)]"
+access_queue_button_action_manager,queue.button.action manager,queue.button.action,base.group_system,crud,

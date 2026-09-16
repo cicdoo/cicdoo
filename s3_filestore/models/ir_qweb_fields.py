@@ -91,10 +91,22 @@ class IrQwebFieldImage(models.AbstractModel):
         expected = _placeholder_sha1()
         if not expected:
             return value
-        try:
-            payload = base64.b64decode(value)
-        except (binascii.Error, TypeError, ValueError):
-            return value
+        # Core's from_html() does not consistently base64-encode: the local/
+        # remote-image branches (relevant here, since the placeholder is always
+        # reached via the local-static-file branch) return raw bytes, while an
+        # existing attachment-backed field returns whatever BinaryValue it
+        # already holds. Handle whichever shape shows up instead of assuming
+        # base64.
+        if isinstance(value, str):
+            try:
+                payload = base64.b64decode(value)
+            except (binascii.Error, TypeError, ValueError):
+                return value
+        else:
+            try:
+                payload = bytes(value)
+            except TypeError:
+                return value
         if hashlib.sha1(payload).hexdigest() != expected:
             return value
 

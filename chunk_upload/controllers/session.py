@@ -18,7 +18,7 @@ class ChunkUploadSession(Session):
         result = super().get_session_info()
         icp = request.env['ir.config_parameter'].sudo()
         try:
-            chunk_size_mb = int(icp.get_param('chunk_upload.chunk_size_mb', default=30))
+            chunk_size_mb = int(icp.get_str('chunk_upload.chunk_size_mb', default=30))
         except (ValueError, TypeError):
             chunk_size_mb = 30
         result['chunk_upload_chunk_size_mb'] = chunk_size_mb

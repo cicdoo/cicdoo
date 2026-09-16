@@ -38,7 +38,7 @@ class ChunkUploadSession(models.Model):
     def _cleanup_stale_sessions(self):
         """Scheduled action: remove non-complete sessions older than the stale
         window (default 6h) so abandoned uploads do not accumulate chunk data."""
-        hours = int(self.env['ir.config_parameter'].sudo().get_param(
+        hours = int(self.env['ir.config_parameter'].sudo().get_str(
             'chunk_upload.stale_hours', '6'))
         cutoff = fields.Datetime.now() - timedelta(hours=max(1, hours))
         stale = self.search([

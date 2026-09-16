@@ -38,13 +38,10 @@ class ButtonActionQueue(models.Model):
     )
     active = fields.Boolean(default=True)
 
-    _sql_constraints = [
-        (
-            'unique_model_action',
-            'UNIQUE(model_id, action_id)',
-            'A queue rule for this model/action combination already exists.',
-        ),
-    ]
+    _unique_model_action = models.Constraint(
+        'UNIQUE(model_id, action_id)',
+        'A queue rule for this model/action combination already exists.',
+    )
 
     # ── Onchange ─────────────────────────────────────────────────────────────
 

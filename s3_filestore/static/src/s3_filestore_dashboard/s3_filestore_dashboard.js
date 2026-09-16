@@ -1,4 +1,4 @@
-import { Component, useState, onWillStart, useEffect } from "@odoo/owl";
+import { Component, proxy, onWillStart, useEffect } from "@odoo/owl";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 
@@ -9,7 +9,7 @@ class S3FilestoreDashboard extends Component {
     setup() {
         this.orm = useService("orm");
         this.notification = useService("notification");
-        this.state = useState({ data: null });
+        this.state = proxy({ data: null });
         onWillStart(() => this.load());
         useEffect(
             () => {

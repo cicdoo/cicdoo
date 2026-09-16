@@ -1,7 +1,6 @@
 import { _t } from "@web/core/l10n/translation";
 import { patch } from "@web/core/utils/patch";
 import { rpc } from "@web/core/network/rpc";
-import { Deferred } from "@web/core/utils/concurrency";
 import { AttachmentUploadService } from "@mail/core/common/attachment_upload_service";
 import { AttachmentUploader } from "@mail/core/common/attachment_uploader_hook";
 import { FileUploader } from "@web/views/fields/file_handler";
@@ -129,8 +128,8 @@ patch(AttachmentUploadService.prototype, {
             composer.attachments.push(placeholderAttachment);
         }
 
-        const def = new Deferred();
-        this.deferredByAttachmentId.set(tmpId, def);
+        const { promise, resolve } = Promise.withResolvers();
+        this.resolveUploadByAttachmentId.set(tmpId, resolve);
         // Chunked uploads do not support mid-transfer abort — no-op for now.
         this.abortByAttachmentId.set(tmpId, () => {});
 
@@ -221,19 +220,19 @@ patch(AttachmentUploadService.prototype, {
             // 4. Hand off to the standard post-load handler so the store,
             //    composer attachment list, and deferred update identically
             //    to a normal upload.
-            this._processLoaded(thread, composer, { data: finalizeResult }, tmpId, def);
+            this._processLoaded(thread, composer, { data: finalizeResult }, tmpId, resolve);
 
         } catch (e) {
             this.notificationService.add(
                 e.message || _t("Chunked upload failed"),
                 { type: "danger" }
             );
-            def.resolve();
+            resolve();
             this._cleanupUploading(tmpId);
         } finally {
             URL.revokeObjectURL(tmpURL);
         }
 
-        return def;
+        return promise;
     },
 });

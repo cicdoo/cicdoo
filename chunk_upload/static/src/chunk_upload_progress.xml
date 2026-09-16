@@ -6,15 +6,14 @@
             1. Relax the opacity on chunked uploads so the progress ring is visible.
                Normal uploads keep opacity-25; chunked uploads get opacity-50.
         -->
-        <xpath expr="//div[@t-foreach='props.attachments']" position="attributes">
+        <xpath expr="//div[hasclass('o-mail-AttachmentContainer')]" position="attributes">
             <attribute name="t-att-class">{
-                'o-inMessage': env.inMessage,
-                'o-inChatter': env.inChatter,
+                'o-inMessage': this.env.inMessage,
+                'o-inChatter': this.env.inChatter,
                 'o-isImage': attachment.isImage,
-                'o-isUploading': attachment.uploading,
-                'opacity-25': attachment.uploading and !attachment.isChunkedUpload,
-                'opacity-50': attachment.uploading and attachment.isChunkedUpload,
-                'o-viewable': attachment.isViewable,
+                'o-isUploading opacity-25': attachment.uploading and !attachment.isChunkedUpload,
+                'o-isUploading opacity-50': attachment.uploading and attachment.isChunkedUpload,
+                'o-viewable': attachment.isViewable and !this.props.isSelecting,
             }</attribute>
         </xpath>
 
@@ -53,7 +52,7 @@
                     </svg>
                 </t>
                 <t t-else="">
-                    <i class="fa fa-circle-o-notch fa-spin"/>
+                    <i class="oi oi-spin" data-icon="autorenew"/>
                 </t>
             </div>
         </xpath>

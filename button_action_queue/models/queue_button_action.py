@@ -96,7 +96,7 @@ class QueueButtonAction(models.Model):
     # ── Execution (driven by ir.cron) ────────────────────────────────────────
     @api.model
     def _get_batch_size(self):
-        return max(1, int(self.env['ir.config_parameter'].sudo().get_param(
+        return max(1, int(self.env['ir.config_parameter'].sudo().get_str(
             'button_action_queue.batch_size', '10')))
 
     @api.model

@@ -19,9 +19,11 @@ from werkzeug.urls import url_quote
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
-from odoo.http import STATIC_CACHE_LONG, Stream, request
+from odoo.http import request
+from odoo.http.stream import STATIC_CACHE_LONG, Stream
 from odoo.sql_db import db_connect
 from odoo.tools import config, human_size, split_every
+from odoo.tools.binary import BinaryBytes
 from odoo.tools.mimetypes import guess_mimetype
 from odoo.tools.sql import SQL
 
@@ -134,6 +136,16 @@ class S3RedirectStream(Stream):
     # re-signed to carry a per-request Content-Disposition.
     presign = None
 
+    def __init__(self, **kwargs):
+        # Deliberately skip Stream.__init__: this class is built before its
+        # type/url are known -- the caller fills .type/.url in afterwards,
+        # once it has decided between a public URL and a presigned one -- but
+        # core's own __init__ now asserts both are already valid, and would
+        # also (wrongly) run its "url is a local static asset" shortcut
+        # against an S3 URL if it got that far.
+        self.from_path = None
+        self.__dict__.update(kwargs)
+
     def get_response(self, as_attachment=None, immutable=None,
                      content_security_policy="default-src 'none'",
                      **send_file_kwargs):
@@ -205,7 +217,7 @@ class IrAttachment(models.Model):
     # Context every relocation runs under. Moving bytes between storages is not
     # a content change and must not look like one.
     #
-    # write({'raw': ...}) goes through core's _set_attachment_data(), whose
+    # write({'raw': ...}) goes through core's _inverse_raw(), whose
     # _get_datas_related_values() always puts `checksum` in the write vals --
     # even when the value is byte-identical -- so the ORM marks checksum
     # modified. documents.document.checksum is related to it, and that model's
@@ -227,7 +239,7 @@ class IrAttachment(models.Model):
 
     @api.model
     def _storage(self):
-        if self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+        if self.env['ir.config_parameter'].sudo().get_bool('database.is_neutralized'):
             return 'file'
         return super()._storage()
 
@@ -254,16 +266,16 @@ class IrAttachment(models.Model):
                 "Please install it in the Odoo environment."
             )
         icp = self.env['ir.config_parameter'].sudo()
-        bucket_name = icp.get_param('s3_filestore.bucket_name')
+        bucket_name = icp.get_str('s3_filestore.bucket_name')
         if not bucket_name:
             raise UserError(
                 "S3 storage is enabled but no bucket is configured. "
                 "Please set the 's3_filestore.bucket_name' system parameter."
             )
-        region = icp.get_param('s3_filestore.region')
-        endpoint_url = icp.get_param('s3_filestore.endpoint_url')
-        access_key = icp.get_param('s3_filestore.access_key_id')
-        secret_key = icp.get_param('s3_filestore.secret_access_key')
+        region = icp.get_str('s3_filestore.region')
+        endpoint_url = icp.get_str('s3_filestore.endpoint_url')
+        access_key = icp.get_str('s3_filestore.access_key_id')
+        secret_key = icp.get_str('s3_filestore.secret_access_key')
 
         session = boto3.session.Session(
             aws_access_key_id=access_key or None,
@@ -277,7 +289,7 @@ class IrAttachment(models.Model):
 
     @api.model
     def _check_s3_access_allowed(self, action):
-        if not self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+        if not self.env['ir.config_parameter'].sudo().get_bool('database.is_neutralized'):
             return
         _logger.error(
             "S3 filestore: blocked attempt to %s attachment data on a neutralized database", action)
@@ -289,7 +301,7 @@ class IrAttachment(models.Model):
 
     @api.model
     def _get_s3_key_prefix(self):
-        prefix = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.key_prefix')
+        prefix = self.env['ir.config_parameter'].sudo().get_str('s3_filestore.key_prefix')
         return prefix.strip('/') + '/' if prefix else ''
 
     @api.model
@@ -311,7 +323,7 @@ class IrAttachment(models.Model):
     @api.model
     def _get_s3_public_url(self, key):
         icp = self.env['ir.config_parameter'].sudo()
-        base = icp.get_param('s3_filestore.public_url')
+        base = icp.get_str('s3_filestore.public_url')
         if not base:
             return None
         return base.rstrip('/') + '/' + key
@@ -371,7 +383,7 @@ class IrAttachment(models.Model):
         """
         if not url:
             return self.browse()
-        base = self.env['ir.config_parameter'].sudo().get_param('s3_filestore.public_url')
+        base = self.env['ir.config_parameter'].sudo().get_str('s3_filestore.public_url')
         if not base:
             return self.browse()
 
@@ -413,7 +425,7 @@ class IrAttachment(models.Model):
         STATIC_CACHE_LONG explicitly and that still wins.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        value = icp.get_param('s3_filestore.public_max_age')
+        value = icp.get_str('s3_filestore.public_max_age')
         try:
             return int(value) if value else DEFAULT_PUBLIC_REDIRECT_MAX_AGE
         except ValueError:
@@ -456,12 +468,12 @@ class IrAttachment(models.Model):
     @api.model
     def _get_sync_stale_timeout(self):
         icp = self.env['ir.config_parameter'].sudo()
-        return int(icp.get_param('s3_filestore.sync_stale_timeout', '3600') or '3600')
+        return int(icp.get_str('s3_filestore.sync_stale_timeout', '3600') or '3600')
 
     @api.model
     def _is_sync_stale(self, started_at_param):
         icp = self.env['ir.config_parameter'].sudo()
-        started_at = icp.get_param(started_at_param)
+        started_at = icp.get_str(started_at_param)
         if not started_at:
             return True
         elapsed = (fields.Datetime.now() - fields.Datetime.from_string(started_at)).total_seconds()
@@ -470,10 +482,10 @@ class IrAttachment(models.Model):
     @api.model
     def _get_s3_cors_origins(self):
         icp = self.env['ir.config_parameter'].sudo()
-        configured = icp.get_param('s3_filestore.cors_allowed_origins')
+        configured = icp.get_str('s3_filestore.cors_allowed_origins')
         if configured:
             return sorted({o.strip() for o in configured.split(',') if o.strip()})
-        base_url = icp.get_param('web.base.url')
+        base_url = icp.get_str('web.base.url')
         return [base_url] if base_url else []
 
     @api.model
@@ -553,8 +565,7 @@ class IrAttachment(models.Model):
         itself instead of a cached integer describing it.
         """
         return Domain.custom(
-            to_sql=lambda model, alias, query: SQL(
-                "octet_length(%s) > 0", SQL.identifier(alias, 'db_datas')),
+            to_sql=lambda table: SQL("octet_length(%s) > 0", table.db_datas),
             predicate=lambda record: bool(record.db_datas),
         )
 
@@ -594,7 +605,7 @@ class IrAttachment(models.Model):
     def _get_storage_domain(self):
         if self._storage() == 's3':
             return Domain.custom(
-                to_sql=lambda model, alias, query: self._pending_s3_sql(alias),
+                to_sql=lambda table: self._pending_s3_sql(table._alias),
                 predicate=lambda record: bool(record.db_datas) or bool(
                     record.store_fname and not record.store_fname.startswith(S3_MARKER)),
             )
@@ -631,33 +642,33 @@ class IrAttachment(models.Model):
     @api.model
     def _report_sync_progress(self, prefix, slot, attach):
         icp = self.env['ir.config_parameter'].sudo()
-        icp.set_param(f'{prefix}.slot_{slot}.file_id', str(attach.id))
-        icp.set_param(f'{prefix}.slot_{slot}.file_name', attach.name or '')
-        icp.set_param(f'{prefix}.slot_{slot}.store_fname', attach.store_fname or '')
-        icp.set_param(f'{prefix}.slot_{slot}.file_size', str(attach.file_size or 0))
+        icp.set_str(f'{prefix}.slot_{slot}.file_id', str(attach.id))
+        icp.set_str(f'{prefix}.slot_{slot}.file_name', attach.name or '')
+        icp.set_str(f'{prefix}.slot_{slot}.store_fname', attach.store_fname or '')
+        icp.set_str(f'{prefix}.slot_{slot}.file_size', str(attach.file_size or 0))
 
     @api.model
     def _clear_sync_progress_slots(self, prefix):
         icp = self.env['ir.config_parameter'].sudo()
         for slot in range(MAX_SYNC_SLOTS):
-            icp.set_param(f'{prefix}.slot_{slot}.file_id', '0')
-            icp.set_param(f'{prefix}.slot_{slot}.file_name', '')
-            icp.set_param(f'{prefix}.slot_{slot}.store_fname', '')
-            icp.set_param(f'{prefix}.slot_{slot}.file_size', '0')
+            icp.set_str(f'{prefix}.slot_{slot}.file_id', '0')
+            icp.set_str(f'{prefix}.slot_{slot}.file_name', '')
+            icp.set_str(f'{prefix}.slot_{slot}.store_fname', '')
+            icp.set_str(f'{prefix}.slot_{slot}.file_size', '0')
 
     @api.model
     def _get_active_sync_files(self, prefix):
         icp = self.env['ir.config_parameter'].sudo()
         active = []
         for slot in range(MAX_SYNC_SLOTS):
-            name = icp.get_param(f'{prefix}.slot_{slot}.file_name')
+            name = icp.get_str(f'{prefix}.slot_{slot}.file_name')
             if name:
-                size = int(icp.get_param(f'{prefix}.slot_{slot}.file_size', '0') or '0')
+                size = int(icp.get_str(f'{prefix}.slot_{slot}.file_size', '0') or '0')
                 active.append({
                     'slot': slot,
-                    'id': int(icp.get_param(f'{prefix}.slot_{slot}.file_id', '0') or '0'),
+                    'id': int(icp.get_str(f'{prefix}.slot_{slot}.file_id', '0') or '0'),
                     'name': name,
-                    'store_fname': icp.get_param(f'{prefix}.slot_{slot}.store_fname', ''),
+                    'store_fname': icp.get_str(f'{prefix}.slot_{slot}.store_fname', ''),
                     'size': human_size(size),
                 })
         return active
@@ -731,7 +742,7 @@ class IrAttachment(models.Model):
                     skipped.append(attach.id)
                     continue
                 # One savepoint per attachment. Core writes store_fname --
-                # already carrying the s3:// marker from _get_path() -- and
+                # already carrying the s3:// marker from _file_fname() -- and
                 # *flushes* it before it uploads, so between the flush and a
                 # failed put() the row already claims an object that does not
                 # exist, while the copy it used to name is on the GC
@@ -746,7 +757,7 @@ class IrAttachment(models.Model):
                 # -- an explicit invalidate_all() here would be redundant and
                 # would force an unrelated flush straight after a rollback.
                 #
-                # on_progress stays outside: its set_param writes are flushed
+                # on_progress stays outside: its set_str writes are flushed
                 # before SAVEPOINT is issued, so the slot naming the row that
                 # failed survives the rollback.
                 with env.cr.savepoint():
@@ -842,7 +853,7 @@ class IrAttachment(models.Model):
         and the row is released even when a worker never does.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        return int(icp.get_param('s3_filestore.sync_chunk_timeout', '900') or '900')
+        return int(icp.get_str('s3_filestore.sync_chunk_timeout', '900') or '900')
 
     @api.model
     def _dispatch_sync_chunks(self, pending_ids, concurrency, worker):
@@ -920,7 +931,7 @@ class IrAttachment(models.Model):
         the modules actually installed.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '1') or '1')
+        concurrency = int(icp.get_str('s3_filestore.sync_concurrency', '1') or '1')
         return max(1, min(concurrency, 8))
 
     @api.model
@@ -932,16 +943,16 @@ class IrAttachment(models.Model):
         to the value the crons already hardcoded.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        return max(1, int(icp.get_param('s3_filestore.sync_batch_size', str(SYNC_BATCH_SIZE)) or SYNC_BATCH_SIZE))
+        return max(1, int(icp.get_str('s3_filestore.sync_batch_size', str(SYNC_BATCH_SIZE)) or SYNC_BATCH_SIZE))
 
     @api.model
     def _register_sync_failures(self, icp, failures, count_param, last_error_param):
         if not failures:
             return
-        failed_count = int(icp.get_param(count_param, '0') or '0')
-        icp.set_param(count_param, str(failed_count + len(failures)))
+        failed_count = int(icp.get_str(count_param, '0') or '0')
+        icp.set_str(count_param, str(failed_count + len(failures)))
         last_id, last_error = failures[-1]
-        icp.set_param(last_error_param, str(last_id) + ': ' + last_error)
+        icp.set_str(last_error_param, str(last_id) + ': ' + last_error)
 
     @api.model
     def _register_stuck_pending_as_failures(self, icp, pending_ids, count_param, last_error_param):
@@ -978,8 +989,8 @@ class IrAttachment(models.Model):
         icp = self.env['ir.config_parameter'].sudo()
         pending_ids = self.search(self._get_pending_s3_domain(), limit=batch_size).ids
         if not pending_ids:
-            icp.set_param('s3_filestore.sync_state', 'done')
-            icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.sync_state', 'done')
+            icp.set_str('s3_filestore.sync_finished_at', fields.Datetime.now())
             return False
 
         failures, _skipped = self._sync_ids_to_s3(self.env, pending_ids)
@@ -992,12 +1003,12 @@ class IrAttachment(models.Model):
         try:
             self._check_s3_access_allowed(_("syncing"))
         except UserError as e:
-            icp.set_param('s3_filestore.sync_state', 'blocked')
-            icp.set_param('s3_filestore.sync_last_error', str(e))
+            icp.set_str('s3_filestore.sync_state', 'blocked')
+            icp.set_str('s3_filestore.sync_last_error', str(e))
             self._clear_sync_progress_slots('s3_filestore.sync')
             return
         if self._storage() != 's3':
-            icp.set_param('s3_filestore.sync_state', 'idle')
+            icp.set_str('s3_filestore.sync_state', 'idle')
             self._clear_sync_progress_slots('s3_filestore.sync')
             return
 
@@ -1005,10 +1016,10 @@ class IrAttachment(models.Model):
 
         if batch_size is None:
             batch_size = self._get_sync_batch_size()
-        was_running = icp.get_param('s3_filestore.sync_state') == 'running'
-        icp.set_param('s3_filestore.sync_state', 'running')
+        was_running = icp.get_str('s3_filestore.sync_state') == 'running'
+        icp.set_str('s3_filestore.sync_state', 'running')
         if not was_running:
-            icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.sync_started_at', fields.Datetime.now())
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
@@ -1025,8 +1036,8 @@ class IrAttachment(models.Model):
                 self._exclude_ids(self._get_pending_s3_domain(), skipped_ids | deferred_ids),
                 limit=batch_size).ids
             if not pending_ids:
-                icp.set_param('s3_filestore.sync_state', 'done')
-                icp.set_param('s3_filestore.sync_finished_at', fields.Datetime.now())
+                icp.set_str('s3_filestore.sync_state', 'done')
+                icp.set_str('s3_filestore.sync_finished_at', fields.Datetime.now())
                 self._clear_sync_progress_slots('s3_filestore.sync')
                 break
 
@@ -1094,8 +1105,8 @@ class IrAttachment(models.Model):
         icp = self.env['ir.config_parameter'].sudo()
         pending_ids = self.search(self._get_pending_local_domain(), limit=batch_size).ids
         if not pending_ids:
-            icp.set_param('s3_filestore.sync_back_state', 'done')
-            icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.sync_back_state', 'done')
+            icp.set_str('s3_filestore.sync_back_finished_at', fields.Datetime.now())
             return False
 
         failures, _skipped = self._sync_ids_from_s3(self.env, pending_ids)
@@ -1109,21 +1120,21 @@ class IrAttachment(models.Model):
         try:
             self._check_s3_access_allowed(_("syncing"))
         except UserError as e:
-            icp.set_param('s3_filestore.sync_back_state', 'blocked')
-            icp.set_param('s3_filestore.sync_back_last_error', str(e))
+            icp.set_str('s3_filestore.sync_back_state', 'blocked')
+            icp.set_str('s3_filestore.sync_back_last_error', str(e))
             self._clear_sync_progress_slots('s3_filestore.sync_back')
             return
         if self._storage() == 's3':
-            icp.set_param('s3_filestore.sync_back_state', 'idle')
+            icp.set_str('s3_filestore.sync_back_state', 'idle')
             self._clear_sync_progress_slots('s3_filestore.sync_back')
             return
 
         if batch_size is None:
             batch_size = self._get_sync_batch_size()
-        was_running = icp.get_param('s3_filestore.sync_back_state') == 'running'
-        icp.set_param('s3_filestore.sync_back_state', 'running')
+        was_running = icp.get_str('s3_filestore.sync_back_state') == 'running'
+        icp.set_str('s3_filestore.sync_back_state', 'running')
         if not was_running:
-            icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.sync_back_started_at', fields.Datetime.now())
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
@@ -1140,8 +1151,8 @@ class IrAttachment(models.Model):
                 self._exclude_ids(self._get_pending_local_domain(), skipped_ids | deferred_ids),
                 limit=batch_size).ids
             if not pending_ids:
-                icp.set_param('s3_filestore.sync_back_state', 'done')
-                icp.set_param('s3_filestore.sync_back_finished_at', fields.Datetime.now())
+                icp.set_str('s3_filestore.sync_back_state', 'done')
+                icp.set_str('s3_filestore.sync_back_finished_at', fields.Datetime.now())
                 self._clear_sync_progress_slots('s3_filestore.sync_back')
                 break
 
@@ -1218,7 +1229,13 @@ class IrAttachment(models.Model):
         local copy unreadable and deliberately left it alone. s3_synced already
         reads false for it, same as a genuinely pending upload; _repair_synced_flags()
         is what tells the two apart.
+
+        s3_synced is a stored compute, so a row just created or written in this
+        same transaction can still be dirty: nothing has queried it through the
+        ORM yet to force the write. Raw SQL bypasses the ORM entirely, so it
+        would read the column's stale (pre-compute) value without this.
         """
+        self.flush_model(['s3_synced', 'store_fname', 'checksum'])
         self.env.cr.execute("""
               SELECT id, store_fname, checksum
                 FROM ir_attachment
@@ -1243,7 +1260,7 @@ class IrAttachment(models.Model):
             # any) is uninformative, so the bytes are the only source left.
             # Bounded to a header-sized read, not the whole object.
             content_type = guess_mimetype(
-                self._file_read(S3_MARKER + key, size=S3_SNIFF_BYTES)) or GENERIC_MIMETYPE
+                self._get_s3_object_bytes(key, size=S3_SNIFF_BYTES)) or GENERIC_MIMETYPE
         # The key's last segment is the sha1 the object is addressed by.
         return self._get_s3_object_metadata(content_type, key.rsplit('/', 1)[-1])
 
@@ -1351,13 +1368,17 @@ class IrAttachment(models.Model):
         bucket = env['ir.attachment']._get_s3_bucket()
         client = bucket.meta.client
         fixed_ids = []
+        _logger.info("DEBUG _repair_synced_flags batch=%r", batch)
         for attach_id, store_fname, checksum in batch:
             if os.path.isfile(env['ir.attachment']._full_path(store_fname)):
+                _logger.info("DEBUG skip %s isfile True", attach_id)
                 continue
             key = env['ir.attachment']._get_s3_key(checksum)
             try:
                 client.head_object(Bucket=bucket.name, Key=key)
+                _logger.info("DEBUG head_object OK for %s key=%s", attach_id, key)
             except ClientError as e:
+                _logger.info("DEBUG head_object ClientError for %s: %s", attach_id, e)
                 if _s3_error_code(e) not in _S3_MISSING_ERROR_CODES:
                     _logger.exception(
                         "S3 synced-flag repair: could not verify key %s (attachment %s)",
@@ -1381,10 +1402,10 @@ class IrAttachment(models.Model):
     @api.model
     def _report_repair_progress(self, slot, from_id, key):
         icp = self.env['ir.config_parameter'].sudo()
-        icp.set_param(f's3_filestore.repair.slot_{slot}.file_id', str(from_id))
-        icp.set_param(f's3_filestore.repair.slot_{slot}.file_name', key)
-        icp.set_param(f's3_filestore.repair.slot_{slot}.store_fname', S3_MARKER + key)
-        icp.set_param(f's3_filestore.repair.slot_{slot}.file_size', '0')
+        icp.set_str(f's3_filestore.repair.slot_{slot}.file_id', str(from_id))
+        icp.set_str(f's3_filestore.repair.slot_{slot}.file_name', key)
+        icp.set_str(f's3_filestore.repair.slot_{slot}.store_fname', S3_MARKER + key)
+        icp.set_str(f's3_filestore.repair.slot_{slot}.file_size', '0')
 
     @api.model
     def _cron_repair_s3_metadata(self, batch_size=100, time_budget=None, cpu_budget=None):
@@ -1392,19 +1413,19 @@ class IrAttachment(models.Model):
         try:
             self._check_s3_access_allowed(_("repairing"))
         except UserError as e:
-            icp.set_param('s3_filestore.repair_state', 'blocked')
-            icp.set_param('s3_filestore.repair_last_error', str(e))
+            icp.set_str('s3_filestore.repair_state', 'blocked')
+            icp.set_str('s3_filestore.repair_last_error', str(e))
             self._clear_sync_progress_slots('s3_filestore.repair')
             return
         if self._storage() != 's3':
-            icp.set_param('s3_filestore.repair_state', 'idle')
+            icp.set_str('s3_filestore.repair_state', 'idle')
             self._clear_sync_progress_slots('s3_filestore.repair')
             return
 
-        was_running = icp.get_param('s3_filestore.repair_state') == 'running'
-        icp.set_param('s3_filestore.repair_state', 'running')
+        was_running = icp.get_str('s3_filestore.repair_state') == 'running'
+        icp.set_str('s3_filestore.repair_state', 'running')
         if not was_running:
-            icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.repair_started_at', fields.Datetime.now())
         start = time.time()
         if time_budget is None:
             time_budget = self._get_cron_time_budget()
@@ -1412,16 +1433,16 @@ class IrAttachment(models.Model):
             cpu_budget = self._get_cron_cpu_budget()
         cpu_start = self._get_process_cpu_time()
         concurrency = self._get_sync_concurrency()
-        last_id = int(icp.get_param('s3_filestore.repair_last_id', '0') or '0')
+        last_id = int(icp.get_str('s3_filestore.repair_last_id', '0') or '0')
 
         try:
             while True:
                 batch = self._get_repair_batch(last_id, batch_size)
                 if not batch:
-                    icp.set_param('s3_filestore.repair_state', 'done')
-                    icp.set_param('s3_filestore.repair_finished_at', fields.Datetime.now())
+                    icp.set_str('s3_filestore.repair_state', 'done')
+                    icp.set_str('s3_filestore.repair_finished_at', fields.Datetime.now())
                     # Next run starts over: a repeat pass is the point of the action.
-                    icp.set_param('s3_filestore.repair_last_id', '0')
+                    icp.set_str('s3_filestore.repair_last_id', '0')
                     self._clear_sync_progress_slots('s3_filestore.repair')
                     break
 
@@ -1460,20 +1481,20 @@ class IrAttachment(models.Model):
                 failures = [f for _c, _s, _m, chunk_failures in results for f in chunk_failures]
                 self._register_sync_failures(
                     icp, failures, 's3_filestore.repair_failed_count', 's3_filestore.repair_last_error')
-                icp.set_param(
+                icp.set_str(
                     's3_filestore.repair_checked_count',
-                    str(int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0') + len(batch)))
-                icp.set_param(
+                    str(int(icp.get_str('s3_filestore.repair_checked_count', '0') or '0') + len(batch)))
+                icp.set_str(
                     's3_filestore.repair_fixed_count',
-                    str(int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0') + fixed))
-                icp.set_param(
+                    str(int(icp.get_str('s3_filestore.repair_fixed_count', '0') or '0') + fixed))
+                icp.set_str(
                     's3_filestore.repair_skipped_count',
-                    str(int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0') + skipped))
-                icp.set_param(
+                    str(int(icp.get_str('s3_filestore.repair_skipped_count', '0') or '0') + skipped))
+                icp.set_str(
                     's3_filestore.repair_missing_count',
-                    str(int(icp.get_param('s3_filestore.repair_missing_count', '0') or '0') + missing))
+                    str(int(icp.get_str('s3_filestore.repair_missing_count', '0') or '0') + missing))
                 last_id = max(from_id for from_id, _fname in batch)
-                icp.set_param('s3_filestore.repair_last_id', str(last_id))
+                icp.set_str('s3_filestore.repair_last_id', str(last_id))
                 self.env.cr.commit()
 
                 if time.time() - start > time_budget or (
@@ -1485,15 +1506,15 @@ class IrAttachment(models.Model):
                     return
 
             # -- s3_synced repair for legacy dangling pointers -------------
-            synced_last_id = int(icp.get_param('s3_filestore.repair_synced_last_id', '0') or '0')
+            synced_last_id = int(icp.get_str('s3_filestore.repair_synced_last_id', '0') or '0')
             while True:
                 batch = self._get_synced_repair_batch(synced_last_id, batch_size)
                 if not batch:
-                    icp.set_param('s3_filestore.repair_synced_last_id', '0')
+                    icp.set_str('s3_filestore.repair_synced_last_id', '0')
                     break
                 self._repair_synced_flags(self.env, batch)
                 synced_last_id = max(row[0] for row in batch)
-                icp.set_param('s3_filestore.repair_synced_last_id', str(synced_last_id))
+                icp.set_str('s3_filestore.repair_synced_last_id', str(synced_last_id))
                 if time.time() - start > time_budget or (
                     cpu_budget is not None and self._get_process_cpu_time() - cpu_start > cpu_budget
                 ):
@@ -1502,8 +1523,8 @@ class IrAttachment(models.Model):
                     return
                 self.env.cr.commit()
         except Exception as e:
-            icp.set_param('s3_filestore.repair_state', 'failed')
-            icp.set_param('s3_filestore.repair_last_error', repr(e))
+            icp.set_str('s3_filestore.repair_state', 'failed')
+            icp.set_str('s3_filestore.repair_last_error', repr(e))
             self._clear_sync_progress_slots('s3_filestore.repair')
             self.env.cr.commit()
             raise
@@ -1518,19 +1539,19 @@ class IrAttachment(models.Model):
                 "Metadata repair only applies while attachments are stored on S3. "
                 "Change the 'ir_attachment.location' system parameter first."))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.repair_state') == 'running' and not self._is_sync_stale(
+        if icp.get_str('s3_filestore.repair_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.repair_started_at'):
             return {'already_running': True}
-        icp.set_param('s3_filestore.repair_state', 'running')
-        icp.set_param('s3_filestore.repair_started_at', fields.Datetime.now())
-        icp.set_param('s3_filestore.repair_failed_count', '0')
-        icp.set_param('s3_filestore.repair_last_error', '')
-        icp.set_param('s3_filestore.repair_checked_count', '0')
-        icp.set_param('s3_filestore.repair_fixed_count', '0')
-        icp.set_param('s3_filestore.repair_skipped_count', '0')
-        icp.set_param('s3_filestore.repair_missing_count', '0')
-        icp.set_param('s3_filestore.repair_last_id', '0')
-        icp.set_param('s3_filestore.repair_synced_last_id', '0')
+        icp.set_str('s3_filestore.repair_state', 'running')
+        icp.set_str('s3_filestore.repair_started_at', fields.Datetime.now())
+        icp.set_str('s3_filestore.repair_failed_count', '0')
+        icp.set_str('s3_filestore.repair_last_error', '')
+        icp.set_str('s3_filestore.repair_checked_count', '0')
+        icp.set_str('s3_filestore.repair_fixed_count', '0')
+        icp.set_str('s3_filestore.repair_skipped_count', '0')
+        icp.set_str('s3_filestore.repair_missing_count', '0')
+        icp.set_str('s3_filestore.repair_last_id', '0')
+        icp.set_str('s3_filestore.repair_synced_last_id', '0')
         self.env.ref('s3_filestore.ir_cron_repair_s3_metadata')._trigger()
         return {'already_running': False}
 
@@ -1706,18 +1727,18 @@ class IrAttachment(models.Model):
         """Keep the first RECONCILE_SAMPLE_SIZE offenders in ``param``."""
         if not lines:
             return
-        current = icp.get_param(param, '') or ''
+        current = icp.get_str(param, '') or ''
         kept = [line for line in current.split('\n') if line]
         if len(kept) >= RECONCILE_SAMPLE_SIZE:
             return
         kept.extend(lines[:RECONCILE_SAMPLE_SIZE - len(kept)])
-        icp.set_param(param, '\n'.join(kept))
+        icp.set_str(param, '\n'.join(kept))
 
     @api.model
     def _bump_reconcile_count(self, icp, param, delta):
         if not delta:
             return
-        icp.set_param(param, str(int(icp.get_param(param, '0') or '0') + delta))
+        icp.set_str(param, str(int(icp.get_str(param, '0') or '0') + delta))
 
     @api.model
     def _cron_reconcile_s3(self, batch_size=None, time_budget=None, cpu_budget=None):
@@ -1745,8 +1766,8 @@ class IrAttachment(models.Model):
             # signal, so say so on the dashboard instead of going quiet.
             self._check_s3_access_allowed(_("reconciling"))
         except UserError as e:
-            icp.set_param('s3_filestore.reconcile_state', 'blocked')
-            icp.set_param('s3_filestore.reconcile_last_error', str(e))
+            icp.set_str('s3_filestore.reconcile_state', 'blocked')
+            icp.set_str('s3_filestore.reconcile_last_error', str(e))
             return
         try:
             # Nothing to reconcile against, which is a configuration state
@@ -1754,24 +1775,24 @@ class IrAttachment(models.Model):
             # ir_attachment.location. See the docstring.
             self._get_s3_bucket()
         except UserError as e:
-            icp.set_param('s3_filestore.reconcile_state', 'idle')
-            icp.set_param('s3_filestore.reconcile_last_error', str(e))
+            icp.set_str('s3_filestore.reconcile_state', 'idle')
+            icp.set_str('s3_filestore.reconcile_last_error', str(e))
             return
 
-        was_running = icp.get_param('s3_filestore.reconcile_state') == 'running'
-        icp.set_param('s3_filestore.reconcile_state', 'running')
+        was_running = icp.get_str('s3_filestore.reconcile_state') == 'running'
+        icp.set_str('s3_filestore.reconcile_state', 'running')
         if not was_running:
-            icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
-            icp.set_param('s3_filestore.reconcile_checked_count', '0')
-            icp.set_param('s3_filestore.reconcile_missing_count', '0')
-            icp.set_param('s3_filestore.reconcile_orphan_count', '0')
-            icp.set_param('s3_filestore.reconcile_out_of_prefix_count', '0')
-            icp.set_param('s3_filestore.reconcile_failed_count', '0')
-            icp.set_param('s3_filestore.reconcile_missing_sample', '')
-            icp.set_param('s3_filestore.reconcile_orphan_sample', '')
+            icp.set_str('s3_filestore.reconcile_started_at', fields.Datetime.now())
+            icp.set_str('s3_filestore.reconcile_checked_count', '0')
+            icp.set_str('s3_filestore.reconcile_missing_count', '0')
+            icp.set_str('s3_filestore.reconcile_orphan_count', '0')
+            icp.set_str('s3_filestore.reconcile_out_of_prefix_count', '0')
+            icp.set_str('s3_filestore.reconcile_failed_count', '0')
+            icp.set_str('s3_filestore.reconcile_missing_sample', '')
+            icp.set_str('s3_filestore.reconcile_orphan_sample', '')
         start = time.time()
         if batch_size is None:
-            batch_size = int(icp.get_param(
+            batch_size = int(icp.get_str(
                 's3_filestore.reconcile_batch_size', str(RECONCILE_BATCH_SIZE))
                 or RECONCILE_BATCH_SIZE)
         # A window of zero would report both sides as never exhausted while
@@ -1789,7 +1810,7 @@ class IrAttachment(models.Model):
                 "S3 reconcile: no s3_filestore.key_prefix is set, so every object in the "
                 "bucket is compared against this database's rows. If the bucket is shared "
                 "with another database, its objects will be reported as orphans.")
-        last_key = icp.get_param('s3_filestore.reconcile_last_key', '') or ''
+        last_key = icp.get_str('s3_filestore.reconcile_last_key', '') or ''
         verified = 0
 
         try:
@@ -1836,26 +1857,26 @@ class IrAttachment(models.Model):
                     self._append_reconcile_sample(
                         icp, 's3_filestore.reconcile_orphan_sample', confirmed_orphans)
                 if errors:
-                    icp.set_param(
+                    icp.set_str(
                         's3_filestore.reconcile_last_error',
                         '%s: %s' % (errors[-1][0], errors[-1][1]))
                 elif deferred:
-                    icp.set_param(
+                    icp.set_str(
                         's3_filestore.reconcile_last_error',
                         "%d candidate(s) left unverified this slice (verify limit %d "
                         "reached); they are re-checked on the next run"
                         % (deferred, RECONCILE_VERIFY_LIMIT))
 
                 if boundary is None:
-                    icp.set_param('s3_filestore.reconcile_state', 'done')
-                    icp.set_param('s3_filestore.reconcile_finished_at', fields.Datetime.now())
+                    icp.set_str('s3_filestore.reconcile_state', 'done')
+                    icp.set_str('s3_filestore.reconcile_finished_at', fields.Datetime.now())
                     # Next run starts the pass over; a repeat pass is the point.
-                    icp.set_param('s3_filestore.reconcile_last_key', '')
+                    icp.set_str('s3_filestore.reconcile_last_key', '')
                     self.env.cr.commit()
                     break
 
                 last_key = boundary
-                icp.set_param('s3_filestore.reconcile_last_key', last_key)
+                icp.set_str('s3_filestore.reconcile_last_key', last_key)
                 self.env.cr.commit()
 
                 if time.time() - start > time_budget or (
@@ -1865,8 +1886,8 @@ class IrAttachment(models.Model):
                     self.env.cr.commit()
                     return
         except Exception as e:
-            icp.set_param('s3_filestore.reconcile_state', 'failed')
-            icp.set_param('s3_filestore.reconcile_last_error', repr(e))
+            icp.set_str('s3_filestore.reconcile_state', 'failed')
+            icp.set_str('s3_filestore.reconcile_last_error', repr(e))
             self.env.cr.commit()
             raise
 
@@ -1876,20 +1897,20 @@ class IrAttachment(models.Model):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
         self._check_s3_access_allowed(_("reconciling"))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.reconcile_state') == 'running' and not self._is_sync_stale(
+        if icp.get_str('s3_filestore.reconcile_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.reconcile_started_at'):
             return {'already_running': True}
-        icp.set_param('s3_filestore.reconcile_state', 'running')
-        icp.set_param('s3_filestore.reconcile_started_at', fields.Datetime.now())
-        icp.set_param('s3_filestore.reconcile_last_error', '')
-        icp.set_param('s3_filestore.reconcile_checked_count', '0')
-        icp.set_param('s3_filestore.reconcile_missing_count', '0')
-        icp.set_param('s3_filestore.reconcile_orphan_count', '0')
-        icp.set_param('s3_filestore.reconcile_out_of_prefix_count', '0')
-        icp.set_param('s3_filestore.reconcile_failed_count', '0')
-        icp.set_param('s3_filestore.reconcile_missing_sample', '')
-        icp.set_param('s3_filestore.reconcile_orphan_sample', '')
-        icp.set_param('s3_filestore.reconcile_last_key', '')
+        icp.set_str('s3_filestore.reconcile_state', 'running')
+        icp.set_str('s3_filestore.reconcile_started_at', fields.Datetime.now())
+        icp.set_str('s3_filestore.reconcile_last_error', '')
+        icp.set_str('s3_filestore.reconcile_checked_count', '0')
+        icp.set_str('s3_filestore.reconcile_missing_count', '0')
+        icp.set_str('s3_filestore.reconcile_orphan_count', '0')
+        icp.set_str('s3_filestore.reconcile_out_of_prefix_count', '0')
+        icp.set_str('s3_filestore.reconcile_failed_count', '0')
+        icp.set_str('s3_filestore.reconcile_missing_sample', '')
+        icp.set_str('s3_filestore.reconcile_orphan_sample', '')
+        icp.set_str('s3_filestore.reconcile_last_key', '')
         self.env.ref('s3_filestore.ir_cron_reconcile_s3')._trigger()
         return {'already_running': False}
 
@@ -1950,22 +1971,22 @@ class IrAttachment(models.Model):
             marker=S3_MARKER + '%',
         ))
         total_count, synced_count, pending_count, empty_count, on_s3_count = self.env.cr.fetchone()
-        # Read the storage *before* any set_param. Every set_param clears the
-        # 'stable' ormcache that backs get_param, so a _storage() call placed
+        # Read the storage *before* any set_str. Every set_str clears the
+        # 'stable' ormcache that backs get_str, so a _storage() call placed
         # between two of them is a guaranteed miss: it flushes
         # ir_config_parameter and re-reads it, once for database.is_neutralized
         # and again for ir_attachment.location, twice over. Hoisting removes
         # four needless round trips and keeps this method's writes to one
         # uninterrupted run.
         storage = self._storage()
-        icp.set_param('s3_filestore.stats_total_count', str(total_count))
-        icp.set_param('s3_filestore.stats_synced_count', str(synced_count))
-        icp.set_param('s3_filestore.stats_empty_count', str(empty_count))
-        icp.set_param('s3_filestore.stats_pending_count', str(pending_count if storage == 's3' else 0))
-        icp.set_param(
+        icp.set_str('s3_filestore.stats_total_count', str(total_count))
+        icp.set_str('s3_filestore.stats_synced_count', str(synced_count))
+        icp.set_str('s3_filestore.stats_empty_count', str(empty_count))
+        icp.set_str('s3_filestore.stats_pending_count', str(pending_count if storage == 's3' else 0))
+        icp.set_str(
             's3_filestore.stats_pending_local_count',
             str(on_s3_count if storage != 's3' else 0))
-        icp.set_param('s3_filestore.stats_computed_at', fields.Datetime.now())
+        icp.set_str('s3_filestore.stats_computed_at', fields.Datetime.now())
 
     @api.model
     def _refresh_s3_stats_safe(self):
@@ -2008,11 +2029,11 @@ class IrAttachment(models.Model):
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
         icp = self.env['ir.config_parameter'].sudo()
-        total = int(icp.get_param('s3_filestore.stats_total_count', '0') or '0')
-        synced = int(icp.get_param('s3_filestore.stats_synced_count', '0') or '0')
-        pending = int(icp.get_param('s3_filestore.stats_pending_count', '0') or '0')
-        pending_local = int(icp.get_param('s3_filestore.stats_pending_local_count', '0') or '0')
-        empty = int(icp.get_param('s3_filestore.stats_empty_count', '0') or '0')
+        total = int(icp.get_str('s3_filestore.stats_total_count', '0') or '0')
+        synced = int(icp.get_str('s3_filestore.stats_synced_count', '0') or '0')
+        pending = int(icp.get_str('s3_filestore.stats_pending_count', '0') or '0')
+        pending_local = int(icp.get_str('s3_filestore.stats_pending_local_count', '0') or '0')
+        empty = int(icp.get_str('s3_filestore.stats_empty_count', '0') or '0')
         # Rows with no payload can never be pending and can never become
         # synced, so they are not part of the work the bar is measuring.
         # Dividing by total pinned a customer's bar at 97.5% forever over 712
@@ -2029,46 +2050,46 @@ class IrAttachment(models.Model):
             'syncable_count': syncable,
             'sync_progress': (synced / syncable * 100) if syncable else 0.0,
             'storage_backend': self._storage(),
-            'is_neutralized': bool(icp.get_param('database.is_neutralized')),
-            'stats_computed_at': icp.get_param('s3_filestore.stats_computed_at') or False,
-            'sync_state': icp.get_param('s3_filestore.sync_state', 'idle'),
-            'sync_started_at': icp.get_param('s3_filestore.sync_started_at') or False,
-            'sync_finished_at': icp.get_param('s3_filestore.sync_finished_at') or False,
-            'sync_failed_count': int(icp.get_param('s3_filestore.sync_failed_count', '0') or '0'),
-            'sync_last_error': icp.get_param('s3_filestore.sync_last_error', ''),
+            'is_neutralized': icp.get_bool('database.is_neutralized'),
+            'stats_computed_at': icp.get_str('s3_filestore.stats_computed_at') or False,
+            'sync_state': icp.get_str('s3_filestore.sync_state', 'idle'),
+            'sync_started_at': icp.get_str('s3_filestore.sync_started_at') or False,
+            'sync_finished_at': icp.get_str('s3_filestore.sync_finished_at') or False,
+            'sync_failed_count': int(icp.get_str('s3_filestore.sync_failed_count', '0') or '0'),
+            'sync_last_error': icp.get_str('s3_filestore.sync_last_error', ''),
             'sync_active_files': self._get_active_sync_files('s3_filestore.sync'),
-            'sync_back_state': icp.get_param('s3_filestore.sync_back_state', 'idle'),
-            'sync_back_started_at': icp.get_param('s3_filestore.sync_back_started_at') or False,
-            'sync_back_finished_at': icp.get_param('s3_filestore.sync_back_finished_at') or False,
-            'sync_back_failed_count': int(icp.get_param('s3_filestore.sync_back_failed_count', '0') or '0'),
-            'sync_back_last_error': icp.get_param('s3_filestore.sync_back_last_error', ''),
+            'sync_back_state': icp.get_str('s3_filestore.sync_back_state', 'idle'),
+            'sync_back_started_at': icp.get_str('s3_filestore.sync_back_started_at') or False,
+            'sync_back_finished_at': icp.get_str('s3_filestore.sync_back_finished_at') or False,
+            'sync_back_failed_count': int(icp.get_str('s3_filestore.sync_back_failed_count', '0') or '0'),
+            'sync_back_last_error': icp.get_str('s3_filestore.sync_back_last_error', ''),
             'sync_back_active_files': self._get_active_sync_files('s3_filestore.sync_back'),
-            'repair_state': icp.get_param('s3_filestore.repair_state', 'idle'),
-            'repair_started_at': icp.get_param('s3_filestore.repair_started_at') or False,
-            'repair_finished_at': icp.get_param('s3_filestore.repair_finished_at') or False,
-            'repair_failed_count': int(icp.get_param('s3_filestore.repair_failed_count', '0') or '0'),
-            'repair_last_error': icp.get_param('s3_filestore.repair_last_error', ''),
-            'repair_checked_count': int(icp.get_param('s3_filestore.repair_checked_count', '0') or '0'),
-            'repair_fixed_count': int(icp.get_param('s3_filestore.repair_fixed_count', '0') or '0'),
-            'repair_skipped_count': int(icp.get_param('s3_filestore.repair_skipped_count', '0') or '0'),
-            'repair_missing_count': int(icp.get_param('s3_filestore.repair_missing_count', '0') or '0'),
+            'repair_state': icp.get_str('s3_filestore.repair_state', 'idle'),
+            'repair_started_at': icp.get_str('s3_filestore.repair_started_at') or False,
+            'repair_finished_at': icp.get_str('s3_filestore.repair_finished_at') or False,
+            'repair_failed_count': int(icp.get_str('s3_filestore.repair_failed_count', '0') or '0'),
+            'repair_last_error': icp.get_str('s3_filestore.repair_last_error', ''),
+            'repair_checked_count': int(icp.get_str('s3_filestore.repair_checked_count', '0') or '0'),
+            'repair_fixed_count': int(icp.get_str('s3_filestore.repair_fixed_count', '0') or '0'),
+            'repair_skipped_count': int(icp.get_str('s3_filestore.repair_skipped_count', '0') or '0'),
+            'repair_missing_count': int(icp.get_str('s3_filestore.repair_missing_count', '0') or '0'),
             'repair_active_files': self._get_active_sync_files('s3_filestore.repair'),
-            'reconcile_state': icp.get_param('s3_filestore.reconcile_state', 'idle'),
-            'reconcile_started_at': icp.get_param('s3_filestore.reconcile_started_at') or False,
-            'reconcile_finished_at': icp.get_param('s3_filestore.reconcile_finished_at') or False,
+            'reconcile_state': icp.get_str('s3_filestore.reconcile_state', 'idle'),
+            'reconcile_started_at': icp.get_str('s3_filestore.reconcile_started_at') or False,
+            'reconcile_finished_at': icp.get_str('s3_filestore.reconcile_finished_at') or False,
             'reconcile_checked_count': int(
-                icp.get_param('s3_filestore.reconcile_checked_count', '0') or '0'),
+                icp.get_str('s3_filestore.reconcile_checked_count', '0') or '0'),
             'reconcile_missing_count': int(
-                icp.get_param('s3_filestore.reconcile_missing_count', '0') or '0'),
+                icp.get_str('s3_filestore.reconcile_missing_count', '0') or '0'),
             'reconcile_orphan_count': int(
-                icp.get_param('s3_filestore.reconcile_orphan_count', '0') or '0'),
+                icp.get_str('s3_filestore.reconcile_orphan_count', '0') or '0'),
             'reconcile_out_of_prefix_count': int(
-                icp.get_param('s3_filestore.reconcile_out_of_prefix_count', '0') or '0'),
+                icp.get_str('s3_filestore.reconcile_out_of_prefix_count', '0') or '0'),
             'reconcile_failed_count': int(
-                icp.get_param('s3_filestore.reconcile_failed_count', '0') or '0'),
-            'reconcile_missing_sample': icp.get_param('s3_filestore.reconcile_missing_sample', ''),
-            'reconcile_orphan_sample': icp.get_param('s3_filestore.reconcile_orphan_sample', ''),
-            'reconcile_last_error': icp.get_param('s3_filestore.reconcile_last_error', ''),
+                icp.get_str('s3_filestore.reconcile_failed_count', '0') or '0'),
+            'reconcile_missing_sample': icp.get_str('s3_filestore.reconcile_missing_sample', ''),
+            'reconcile_orphan_sample': icp.get_str('s3_filestore.reconcile_orphan_sample', ''),
+            'reconcile_last_error': icp.get_str('s3_filestore.reconcile_last_error', ''),
             'reconcile_shared_bucket_risk': not self._get_s3_key_prefix(),
         }
 
@@ -2078,13 +2099,13 @@ class IrAttachment(models.Model):
             raise AccessError(_("You are not allowed to access the S3 filestore dashboard."))
         self._check_s3_access_allowed(_("syncing"))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.sync_state') == 'running' and not self._is_sync_stale(
+        if icp.get_str('s3_filestore.sync_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.sync_started_at'):
             return {'already_running': True}
-        icp.set_param('s3_filestore.sync_state', 'running')
-        icp.set_param('s3_filestore.sync_started_at', fields.Datetime.now())
-        icp.set_param('s3_filestore.sync_failed_count', '0')
-        icp.set_param('s3_filestore.sync_last_error', '')
+        icp.set_str('s3_filestore.sync_state', 'running')
+        icp.set_str('s3_filestore.sync_started_at', fields.Datetime.now())
+        icp.set_str('s3_filestore.sync_failed_count', '0')
+        icp.set_str('s3_filestore.sync_last_error', '')
         self.env.ref('s3_filestore.ir_cron_sync_to_s3')._trigger()
         return {'already_running': False}
 
@@ -2098,23 +2119,34 @@ class IrAttachment(models.Model):
                 "Sync back only applies once attachment storage is switched away from S3. "
                 "Change the 'ir_attachment.location' system parameter first."))
         icp = self.env['ir.config_parameter'].sudo()
-        if icp.get_param('s3_filestore.sync_back_state') == 'running' and not self._is_sync_stale(
+        if icp.get_str('s3_filestore.sync_back_state') == 'running' and not self._is_sync_stale(
                 's3_filestore.sync_back_started_at'):
             return {'already_running': True}
-        icp.set_param('s3_filestore.sync_back_state', 'running')
-        icp.set_param('s3_filestore.sync_back_started_at', fields.Datetime.now())
-        icp.set_param('s3_filestore.sync_back_failed_count', '0')
-        icp.set_param('s3_filestore.sync_back_last_error', '')
+        icp.set_str('s3_filestore.sync_back_state', 'running')
+        icp.set_str('s3_filestore.sync_back_started_at', fields.Datetime.now())
+        icp.set_str('s3_filestore.sync_back_failed_count', '0')
+        icp.set_str('s3_filestore.sync_back_last_error', '')
         self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
         return {'already_running': False}
 
-    @api.model
-    def _file_read(self, fname, size=None):
-        if not fname.startswith(S3_MARKER):
-            return super()._file_read(fname, size=size)
+    def _file_read(self):
+        assert isinstance(self, IrAttachment) and self.store_fname
+        if not self.store_fname.startswith(S3_MARKER):
+            return super()._file_read()
 
-        assert isinstance(self, IrAttachment)
-        key = fname[len(S3_MARKER):]
+        key = self.store_fname[len(S3_MARKER):]
+        data = self._get_s3_object_bytes(key)
+        return BinaryBytes(data, filename=self.name)
+
+    @api.model
+    def _get_s3_object_bytes(self, key, size=None):
+        """Fetch the raw bytes of the object at ``key`` (no S3_MARKER prefix).
+
+        Kept separate from _file_read() -- which is bound to a specific
+        attachment record and its store_fname -- because some callers (e.g.
+        _get_desired_s3_metadata(), _s3_data_stream()) need to read an
+        arbitrary key without an attachment recordset to hang it off.
+        """
         bucket = self._get_s3_bucket()
         try:
             body = bucket.Object(key).get()['Body']
@@ -2135,7 +2167,7 @@ class IrAttachment(models.Model):
         indexed on store_fname (ir_attachment__store_fname_index) and not on
         checksum, and _get_s3_key() is a pure function of the checksum so the
         two are equivalent. Both core call sites have already put store_fname in
-        the DB by the time _file_write() runs -- _set_attachment_data() flushes
+        the DB by the time _file_write() runs -- _inverse_raw() flushes
         it explicitly, and create() writes the rows first -- and going through
         the ORM flushes anything still pending anyway, which raw SQL would miss.
 
@@ -2195,7 +2227,7 @@ class IrAttachment(models.Model):
         the default here.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        value = icp.get_param('s3_filestore.object_cache_control', DEFAULT_OBJECT_CACHE_CONTROL)
+        value = icp.get_str('s3_filestore.object_cache_control', DEFAULT_OBJECT_CACHE_CONTROL)
         value = (value or '').strip()
         return '' if value.lower() == 'none' else value
 
@@ -2218,50 +2250,53 @@ class IrAttachment(models.Model):
         return kwargs
 
     @api.model
-    def _get_path(self, bin_data, sha):
-        # Core precomputes store_fname from _get_path() before calling
+    def _file_fname(self, sha):
+        # Core precomputes store_fname from _file_fname() before calling
         # _file_write() and ignores _file_write()'s return value, so the S3
         # marker has to come from here or attachments end up with a plain
         # local-looking store_fname that _file_read/_to_http_stream won't
-        # recognize as S3-backed.
+        # recognize as S3-backed. The S3-vs-local decision is keyed off
+        # _storage() (config), not the file's content, so dropping the old
+        # bin_data parameter changes nothing here.
         if self._storage() != 's3':
-            return super()._get_path(bin_data, sha)
+            return super()._file_fname(sha)
 
-        return S3_MARKER + self._get_s3_key(sha), None
+        return S3_MARKER + self._get_s3_key(sha)
 
     @api.model
-    def _file_write(self, bin_value, checksum):
-        if self._storage() != 's3':
-            return super()._file_write(bin_value, checksum)
+    def _file_write(self, fname, bin_value):
+        if not fname.startswith(S3_MARKER):
+            return super()._file_write(fname, bin_value)
         self._check_s3_access_allowed(_("uploading"))
 
         assert isinstance(self, IrAttachment)
-        key = self._get_s3_key(checksum)
+        key = fname[len(S3_MARKER):]
+        checksum = key.rsplit('/', 1)[-1]
+        data = bin_value.read()
         bucket = self._get_s3_bucket()
         # Resolved by key rather than read off self.mimetype: this method is
         # @api.model and core calls it with self bound to a multi-record (or
         # empty) recordset, so self.mimetype would risk an ensure_one()
         # failure. R2/S3 objects with no Content-Type can't be sniffed back for
         # text formats like SVG, so it has to be set here.
-        content_type = self._get_s3_content_type(bin_value, key)
+        content_type = self._get_s3_content_type(data, key)
         bucket.upload_fileobj(
-            io.BytesIO(bin_value), key,
+            io.BytesIO(data), key,
             ExtraArgs=self._get_s3_object_metadata(content_type, checksum),
             Config=TransferConfig(multipart_threshold=S3_MULTIPART_THRESHOLD),
         )
-        return S3_MARKER + key
 
     @api.model
     def _file_delete(self, fname):
         if not fname.startswith(S3_MARKER):
             return super()._file_delete(fname)
-        if self.env['ir.config_parameter'].sudo().get_param('database.is_neutralized'):
+        if self.env['ir.config_parameter'].sudo().get_bool('database.is_neutralized'):
             _logger.info(
                 "S3 filestore: skipped deleting attachment data on a neutralized database (key %s)",
                 fname[len(S3_MARKER):])
             return
         if self.env.context.get('s3_defer_delete'):
-            # Core's _set_attachment_data() deletes the old copy *before* it
+            # Core's _inverse_raw() deletes the old copy *before* it
             # writes the replacement. Everywhere else that ordering is
             # harmless, because the old copy is a local file and
             # _file_delete() only marks it for a GC pass that whitelists rows
@@ -2337,21 +2372,21 @@ class IrAttachment(models.Model):
     def _s3_data_stream(self):
         """Stream the S3 object's bytes through Odoo instead of redirecting."""
         self.ensure_one()
+        key = self.store_fname[len(S3_MARKER):]
         try:
-            bin_data = self._file_read(self.store_fname)
+            bin_data = self._get_s3_object_bytes(key)
         except ClientError:
             raise NotFound()
-        stream = Stream(
+        return Stream(
+            type='data',
+            data=bin_data,
             mimetype=self.mimetype,
             download_name=self.name,
             etag=self.checksum,
             public=self.public,
+            last_modified=self.write_date,
+            size=len(bin_data),
         )
-        stream.type = 'data'
-        stream.data = bin_data
-        stream.last_modified = self.write_date
-        stream.size = len(bin_data)
-        return stream
 
     def _to_http_stream(self):
         self.ensure_one()

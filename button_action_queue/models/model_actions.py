@@ -25,13 +25,10 @@ class ModelActions(models.Model):
     )
     name = fields.Char(string='Method Name', required=True)
 
-    _sql_constraints = [
-        (
-            'unique_model_action',
-            'UNIQUE(model_id, name)',
-            'This method already exists for the selected model.',
-        ),
-    ]
+    _unique_model_action = models.Constraint(
+        'UNIQUE(model_id, name)',
+        'This method already exists for the selected model.',
+    )
 
     @api.model
     def populate_for_model(self, model_id):

@@ -26,14 +26,14 @@ class ChunkUploadController(ThreadController):
 
     # ── helpers ──────────────────────────────────────────────────────────────
     def _max_upload_size(self):
-        value = request.env['ir.config_parameter'].sudo().get_param('web.max_file_upload_size')
+        value = request.env['ir.config_parameter'].sudo().get_str('web.max_file_upload_size')
         try:
             return int(value) if value else DEFAULT_MAX_UPLOAD_SIZE
         except (TypeError, ValueError):
             return DEFAULT_MAX_UPLOAD_SIZE
 
     def _max_chunks(self):
-        value = request.env['ir.config_parameter'].sudo().get_param(
+        value = request.env['ir.config_parameter'].sudo().get_str(
             'chunk_upload.max_chunks', '100000')
         try:
             return max(1, int(value))
@@ -201,13 +201,14 @@ class ChunkUploadController(ThreadController):
         session.write({'state': 'complete'})
         session.chunk_ids.unlink()
 
-        return {
-            'store_data': Store().add(
-                attachment,
-                extra_fields=request.env['ir.attachment']._get_store_ownership_fields(),
-            ).get_result(),
-            'attachment_id': attachment.id,
-        }
+        store = Store().add(
+            attachment,
+            lambda res: (
+                res.from_method("_store_attachment_fields", chatter_fields=not request.env.user.share),
+                res.from_method("_store_ownership_fields"),
+            ),
+        )
+        return {'store_data': store, 'attachment_id': attachment.id}
 
     @http.route('/chunk_upload/abort', methods=['POST'], type='jsonrpc', auth='public')
     @add_guest_to_context
