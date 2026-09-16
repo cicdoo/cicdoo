@@ -5,6 +5,7 @@ from werkzeug.exceptions import NotFound
 from odoo import _, http
 from odoo.exceptions import AccessError
 from odoo.http import request
+from odoo.tools.binary import BinaryBytes
 from odoo.addons.mail.controllers.thread import ThreadController
 from odoo.addons.mail.tools.discuss import add_guest_to_context, Store
 
@@ -126,7 +127,7 @@ class ChunkUploadController(ThreadController):
         request.env['chunk.upload.chunk'].sudo().create({
             'session_id': session.id,
             'chunk_index': chunk_index,
-            'data': data,
+            'data': BinaryBytes(data),
         })
         session.write({
             'received_chunks': session.received_chunks + 1,
