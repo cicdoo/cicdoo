@@ -17,6 +17,16 @@ class ChunkUploadSession(models.Model):
     filename = fields.Char(required=True)
     total_chunks = fields.Integer(required=True)
     received_chunks = fields.Integer(default=0)
+    # Cumulative bytes received so far, enforced against web.max_file_upload_size
+    # by the upload controller so an assembled file can never exceed the limit.
+    total_bytes = fields.Integer(default=0)
+    # Target the session was authorised against at init time. The finalize
+    # controller builds the attachment from THESE values, never from
+    # client-supplied res_model/res_id, so an authorised session cannot be
+    # redirected onto another record.
+    thread_model = fields.Char()
+    thread_id = fields.Integer()
+    is_pending = fields.Boolean(default=False)
     state = fields.Selection([
         ('in_progress', 'In Progress'),
         ('complete', 'Complete'),
@@ -26,8 +36,11 @@ class ChunkUploadSession(models.Model):
 
     @api.model
     def _cleanup_stale_sessions(self):
-        """Scheduled action: remove sessions older than 24 hours that are not complete."""
-        cutoff = fields.Datetime.now() - timedelta(hours=24)
+        """Scheduled action: remove non-complete sessions older than the stale
+        window (default 6h) so abandoned uploads do not accumulate chunk data."""
+        hours = int(self.env['ir.config_parameter'].sudo().get_param(
+            'chunk_upload.stale_hours', '6'))
+        cutoff = fields.Datetime.now() - timedelta(hours=max(1, hours))
         stale = self.search([
             ('create_date', '<', cutoff),
             ('state', '!=', 'complete'),

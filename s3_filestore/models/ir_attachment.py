@@ -394,8 +394,15 @@ class IrAttachment(models.Model):
         if not _S3_KEY_RE.match(key[len(prefix):]):
             return self.browse()
 
+        # Restrict to public attachments: public_url is only ever emitted for
+        # public objects (see _compute_s3_filestore_url / _to_http_stream), so a
+        # legitimately-referenced public URL always resolves to a public row.
+        # Without this clause the sudo()+res_field bypass would resolve ANY
+        # attachment by its (content-addressed) key, an ACL bypass for anyone
+        # who already knows the sha1.
         return self.sudo().search(
             [('store_fname', '=', S3_MARKER + key),
+             ('public', '=', True),
              '|', ('res_field', '=', False), ('res_field', '!=', False)],
             limit=1)
 

@@ -1,20 +1,63 @@
 import logging
 
-from odoo import http
+from werkzeug.exceptions import NotFound
+
+from odoo import _, http
+from odoo.exceptions import AccessError
 from odoo.http import request
-from odoo.addons.mail.tools.discuss import Store
+from odoo.addons.mail.controllers.thread import ThreadController
+from odoo.addons.mail.tools.discuss import add_guest_to_context, Store
 
 _logger = logging.getLogger(__name__)
 
+# Fallback when web.max_file_upload_size is unset (matches Odoo core default).
+DEFAULT_MAX_UPLOAD_SIZE = 128 * 1024 * 1024
 
-class ChunkUploadController(http.Controller):
 
+class ChunkUploadController(ThreadController):
+    """Chunked upload endpoints.
+
+    Access is gated exactly like stock /mail/attachment/upload: the caller must
+    have 'create' (post) access on the target thread. The check runs at session
+    *init* (so an unauthorised caller cannot even create a session or store
+    chunks) and again at *finalize* (defence in depth), reusing
+    ThreadController._get_thread_with_access_for_post.
+    """
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def _max_upload_size(self):
+        value = request.env['ir.config_parameter'].sudo().get_param('web.max_file_upload_size')
+        try:
+            return int(value) if value else DEFAULT_MAX_UPLOAD_SIZE
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_UPLOAD_SIZE
+
+    def _max_chunks(self):
+        value = request.env['ir.config_parameter'].sudo().get_param(
+            'chunk_upload.max_chunks', '100000')
+        try:
+            return max(1, int(value))
+        except (TypeError, ValueError):
+            return 100000
+
+    def _require_post_access(self, thread_model, thread_id, **kwargs):
+        """Return the accessible thread or raise NotFound (same contract as mail)."""
+        if not thread_model or not thread_id:
+            raise NotFound()
+        thread = self._get_thread_with_access_for_post(thread_model, thread_id, **kwargs)
+        if not thread:
+            raise NotFound()
+        return thread
+
+    # ── routes ───────────────────────────────────────────────────────────────
     @http.route('/chunk_upload/init', methods=['POST'], type='jsonrpc', auth='public')
-    def init_session(self, filename, total_chunks, **kwargs):
-        """Initialize a chunked upload session.
+    @add_guest_to_context
+    def init_session(self, filename, total_chunks, thread_model=None, thread_id=None,
+                     is_pending=False, **kwargs):
+        """Initialize a chunked upload session after authorising the caller
+        against the target thread.
 
-        Returns:
-            {session_token: str}
+        Returns {session_token: str} or {error: str}.
         """
         if not filename or not total_chunks:
             return {'error': 'filename and total_chunks are required'}
@@ -24,26 +67,27 @@ class ChunkUploadController(http.Controller):
             return {'error': 'total_chunks must be an integer'}
         if total_chunks < 1:
             return {'error': 'total_chunks must be >= 1'}
+        if total_chunks > self._max_chunks():
+            return {'error': 'total_chunks exceeds the allowed maximum'}
+
+        # Authorise before creating any DB rows. Raises NotFound if the caller
+        # cannot post on the thread — this is what closes both the unauthenticated
+        # attachment-creation and the anonymous storage-exhaustion vectors.
+        self._require_post_access(thread_model, thread_id, **kwargs)
 
         session = request.env['chunk.upload.session'].sudo().create({
             'filename': filename,
             'total_chunks': total_chunks,
+            'thread_model': thread_model,
+            'thread_id': int(thread_id),
+            'is_pending': bool(is_pending) and is_pending != 'false',
         })
         return {'session_token': session.session_token}
 
     @http.route('/chunk_upload/upload', methods=['POST'], type='http', auth='public')
+    @add_guest_to_context
     def upload_chunk(self, session_token, chunk_index, ufile, **kwargs):
-        """Upload a single chunk of a file (multipart/form-data).
-
-        Params:
-            session_token  - token from /chunk_upload/init
-            chunk_index    - 0-based index of this chunk
-            ufile          - the chunk bytes as a file upload field
-
-        Returns JSON:
-            {received: int, total: int}  on success
-            {error: str}                 on failure
-        """
+        """Upload a single chunk (multipart/form-data)."""
         if not session_token:
             return request.make_json_response({'error': 'session_token is required'}, status=400)
         try:
@@ -67,12 +111,27 @@ class ChunkUploadController(http.Controller):
             return request.make_json_response({'error': f'Chunk {chunk_index} already received'}, status=409)
 
         data = ufile.read()
+
+        # Enforce the assembled-file size limit. Each chunk is a separate request
+        # (so Werkzeug's per-request max_content_length never sees the whole
+        # file); enforce the cumulative total here instead.
+        max_size = self._max_upload_size()
+        new_total = (session.total_bytes or 0) + len(data)
+        if new_total > max_size:
+            session.chunk_ids.unlink()
+            session.write({'state': 'failed'})
+            return request.make_json_response(
+                {'error': 'Upload exceeds the maximum allowed file size'}, status=413)
+
         request.env['chunk.upload.chunk'].sudo().create({
             'session_id': session.id,
             'chunk_index': chunk_index,
             'data': data,
         })
-        session.sudo().write({'received_chunks': session.received_chunks + 1})
+        session.write({
+            'received_chunks': session.received_chunks + 1,
+            'total_bytes': new_total,
+        })
 
         return request.make_json_response({
             'received': session.received_chunks,
@@ -80,25 +139,15 @@ class ChunkUploadController(http.Controller):
         })
 
     @http.route('/chunk_upload/finalize', methods=['POST'], type='jsonrpc', auth='public')
-    def finalize_upload(
-        self,
-        session_token,
-        res_model=False,
-        res_id=False,
-        thread_model=False,
-        thread_id=False,
-        is_pending=False,
-        **kwargs,
-    ):
+    @add_guest_to_context
+    def finalize_upload(self, session_token, thread_model=None, thread_id=None,
+                        is_pending=False, **kwargs):
         """Assemble all chunks and create an ir.attachment.
 
-        Mirrors the parameters of /mail/attachment/upload and
-        /web/binary/upload_attachment so clients can switch endpoints
-        transparently after chunking is done.
-
-        Returns:
-            {attachment_id, filename, mimetype, size}  on success
-            {error: str}                               on failure
+        The client-supplied ``thread_model``/``thread_id``/``is_pending`` are
+        accepted for backward compatibility but IGNORED — the attachment is
+        built from the values stored on the session at init time, and access is
+        re-verified. Returns {store_data, attachment_id} or {error}.
         """
         if not session_token:
             return {'error': 'session_token is required'}
@@ -110,6 +159,9 @@ class ChunkUploadController(http.Controller):
         if not session:
             return {'error': 'Invalid or expired session token'}
 
+        # Defence in depth: re-authorise against the stored target.
+        self._require_post_access(session.thread_model, session.thread_id, **kwargs)
+
         chunks = session.chunk_ids  # already ordered by chunk_index via _order
         if len(chunks) != session.total_chunks:
             return {
@@ -119,29 +171,34 @@ class ChunkUploadController(http.Controller):
                 )
             }
 
-        # Assemble raw bytes from ordered chunks
         raw_data = b''.join(chunk.data or b'' for chunk in chunks)
 
-        vals = {'name': session.filename, 'raw': raw_data}
-
-        # Determine attachment linkage (same logic as mail attachment upload)
-        if is_pending and is_pending != 'false':
+        # Build linkage from the SESSION (authorised at init), never from the
+        # client. Mirrors /mail/attachment/upload.
+        vals = {
+            'name': session.filename,
+            'raw': raw_data,
+            'res_id': session.thread_id,
+            'res_model': session.thread_model,
+        }
+        if session.is_pending:
             vals.update({'res_id': 0, 'res_model': 'mail.compose.message'})
-        elif thread_model and thread_id:
-            vals.update({'res_model': thread_model, 'res_id': int(thread_id)})
-        elif res_model and res_id:
-            vals.update({'res_model': res_model, 'res_id': int(res_id)})
 
+        # Do not forward the (ignored) thread params to _post_add_create.
+        post_kwargs = {k: v for k, v in kwargs.items()
+                       if k not in ('thread_model', 'thread_id', 'is_pending')}
         try:
             attachment = request.env['ir.attachment'].sudo().create(vals)
-            attachment._post_add_create(**kwargs)
+            attachment._post_add_create(**post_kwargs)
+        except AccessError:
+            return {'error': _("You are not allowed to upload an attachment here.")}
         except Exception:
             _logger.exception('Failed to create attachment from chunked upload (session %s)', session_token)
-            session.sudo().write({'state': 'failed'})
+            session.write({'state': 'failed'})
             return {'error': 'Failed to assemble attachment. See server logs for details.'}
 
         # Mark session complete and delete chunk data
-        session.sudo().write({'state': 'complete'})
+        session.write({'state': 'complete'})
         session.chunk_ids.unlink()
 
         return {
@@ -153,12 +210,9 @@ class ChunkUploadController(http.Controller):
         }
 
     @http.route('/chunk_upload/abort', methods=['POST'], type='jsonrpc', auth='public')
+    @add_guest_to_context
     def abort_upload(self, session_token, **kwargs):
-        """Cancel a chunked upload session and clean up stored chunks.
-
-        Returns:
-            {status: 'aborted'}
-        """
+        """Cancel a chunked upload session and clean up stored chunks."""
         if not session_token:
             return {'error': 'session_token is required'}
 

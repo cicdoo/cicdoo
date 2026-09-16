@@ -48,11 +48,11 @@
                 <strong>{{ 'Done' if ctx.get('success') else 'Failed' }}</strong>
             </td>
         </tr>
-        {% if not ctx.get('success') and object.error_message %}
+        {% if not ctx.get('success') %}
         <tr>
             <td style="padding: 8px 12px; border: 1px solid #dee2e6; font-weight: bold; vertical-align: top;">Error Details</td>
             <td style="padding: 8px 12px; border: 1px solid #dee2e6;">
-                <pre style="font-size: 12px; white-space: pre-wrap; word-break: break-all;">{{ object.error_message }}</pre>
+                Please contact your administrator, who can review the technical details in the queued action's log and the server log.
             </td>
         </tr>
         {% endif %}

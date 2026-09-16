@@ -43,6 +43,14 @@
                                     public documents). This URL/bucket must itself be publicly readable
                                     (e.g. a CDN or R2 public-bucket domain). Private attachments keep using
                                     short-lived presigned URLs regardless of this setting.
+                                    <strong>Security:</strong> objects are content-addressed and share one
+                                    keyspace, and a presigned URL exposes its object key. If this public
+                                    endpoint grants anonymous read over the <em>whole</em> storage bucket, then
+                                    anyone who learns a key (e.g. from a leaked presigned URL in logs, Referer,
+                                    or a shared cache) can fetch that object here with no signature and no
+                                    expiry — including objects backing "private" attachments. Point this at a
+                                    dedicated public bucket/CDN that only receives public content, or leave it
+                                    empty to serve everything through expiring presigned URLs.
                                 </div>
                             </div>
                         </setting>
