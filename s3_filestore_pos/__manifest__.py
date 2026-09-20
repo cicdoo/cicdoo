@@ -16,10 +16,15 @@ which is why this module lives next to `s3_filestore` by name. The fix itself is
 backend agnostic, so there is deliberately no dependency on `s3_filestore`: this
 module neither reads nor changes anything that module owns.
 
-During `pos.session.load_data` only, the flag is resolved from
-`ir_attachment.file_size` instead, so the filestore is never read. Everything
-else is untouched -- `/web/image` still serves the real images, and no other
-screen, model or field changes behaviour.
+During `pos.session.load_data` the flag is resolved from `ir_attachment.file_size`
+instead, so the filestore is never read for the initial session payload. The same
+flag is also injected client-side (`PosData.execute`) on every `product.product`
+`read`/`search_read` issued after the session is open -- live product search
+(`loadProductFromDB`) and missing-variant lookups
+(`processProductAttributesByProducts`) chief among them -- since those calls hit
+the same `image_128` compute through a different door and were otherwise
+unguarded. Everything else is untouched -- `/web/image` still serves the real
+images, and no other screen, model or field changes behaviour.
 
 Adds no models, no fields, no data and no migrations, so uninstalling it removes
 nothing from the database.
@@ -31,4 +36,9 @@ nothing from the database.
     'depends': ['point_of_sale'],
     'installable': True,
     'application': False,
+    'assets': {
+        'point_of_sale._assets_pos': [
+            's3_filestore_pos/static/src/js/pos_data_patch.js',
+        ],
+    },
 }
