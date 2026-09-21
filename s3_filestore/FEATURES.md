@@ -30,6 +30,11 @@ All configuration is plain `ir.config_parameter` values, exposed through a
   a `public=True` attachment (or `website.logo`/`favicon`) is served by
   rewriting its key onto this base instead of a short-lived presigned URL —
   see "Public/CDN URL serving" below.
+- `s3_filestore.public_cdn_all_attachments` — optional boolean, defaults to
+  `False`. When set, *every* S3-backed attachment is served from
+  `s3_filestore.public_url` regardless of its own `public` flag (still a
+  no-op unless `public_url` is also configured) — see "Public/CDN URL
+  serving" below for the security trade-off this makes.
 - `s3_filestore.access_key_id`, `s3_filestore.secret_access_key` — static
   credentials; falls back to boto3's default credential chain (IAM role,
   env vars, etc.) when unset.
@@ -235,6 +240,18 @@ their access control runs through the owning record's own ACL instead), a
 configured `s3_filestore.public_url` base lets `_to_http_stream()` redirect
 to a stable, CDN-cacheable URL instead. A private attachment, or a public
 one with no `public_url` configured, always falls back to a presigned URL.
+
+Setting `s3_filestore.public_cdn_all_attachments` overrides this per-attachment
+check entirely: with it on (and `public_url` configured), *every* S3-backed
+attachment — private ones included — takes the public/CDN branch. This is an
+explicit, off-by-default performance/security trade-off: it removes the
+presigned-URL round trip (and its ~5-minute re-sign cost) from every view that
+loads attachments, such as Employees or Products, at the cost of making every
+attachment's URL permanent and unsigned. The *first* fetch of an attachment is
+still gated by Odoo's normal read-access check (this flag only changes what
+happens to the URL afterward), but anyone who obtains a URL after that can
+fetch that object indefinitely, even once their Odoo access to it is revoked.
+
 An editor save that resolves a `<img src>` pointing at this public/CDN base
 back to its own attachment (rather than re-downloading the bytes) is a
 correctness requirement of this feature, not an optional nicety — see

@@ -21,7 +21,7 @@ from odoo.exceptions import AccessError, UserError
 from odoo.http import STATIC_CACHE_LONG, Stream, request
 from odoo.osv import expression
 from odoo.sql_db import db_connect
-from odoo.tools import config, human_size, split_every
+from odoo.tools import config, human_size, split_every, str2bool
 from odoo.tools.mimetypes import guess_mimetype
 from odoo.tools.sql import SQL
 
@@ -316,6 +316,20 @@ class IrAttachment(models.Model):
             return None
         return base.rstrip('/') + '/' + key
 
+    @api.model
+    def _s3_public_cdn_forced(self):
+        """Whether every S3-backed attachment should be served via the public/CDN
+        base URL regardless of its own `public` flag.
+
+        Opt-in performance trade-off (res.config.settings): removes the
+        per-request presigned-URL round trip and lets a CDN/browser cache the
+        response indefinitely, at the cost of making every attachment's URL
+        permanent and unsigned. Only takes effect once `s3_filestore.public_url`
+        is also configured -- callers still fall back to presigned when it isn't.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        return str2bool(icp.get_param('s3_filestore.public_cdn_all_attachments'), False)
+
     s3_filestore_url = fields.Char(
         string="S3 URL", compute='_compute_s3_filestore_url', groups='base.group_system')
 
@@ -332,9 +346,10 @@ class IrAttachment(models.Model):
     def _compute_s3_filestore_url(self):
         s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))
         (self - s3_records).s3_filestore_url = False
+        force_cdn = self._s3_public_cdn_forced()
         for attach in s3_records:
             key = attach.store_fname[len(S3_MARKER):]
-            url = attach.public and attach._get_s3_public_url(key)
+            url = (attach.public or force_cdn) and attach._get_s3_public_url(key)
             if not url:
                 try:
                     url = attach._get_s3_presigned_url(key)
@@ -2408,7 +2423,8 @@ class IrAttachment(models.Model):
         # fall back to short-lived presigned URLs a CDN can't cache, even though
         # every visitor is served the same bytes.
         is_public = self.public or (
-            self.res_model == 'website' and self.res_field in ('logo', 'favicon'))
+            self.res_model == 'website' and self.res_field in ('logo', 'favicon')
+        ) or self._s3_public_cdn_forced()
 
         stream = S3RedirectStream(
             mimetype=self.mimetype,

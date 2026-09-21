@@ -946,6 +946,58 @@ class TestS3Filestore(TransactionCase):
         self.assertEqual(stream.type, 'url')
         bucket.meta.client.generate_presigned_url.assert_called_once()
 
+    def test_to_http_stream_private_attachment_uses_public_url_when_forced(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        key = attach.store_fname[len('s3://'):]
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_to_http_stream_forced_public_cdn_has_no_effect_without_public_url(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_private_attachment_still_presigned_by_default(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_download_still_presigns_filename_when_forced(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        attach = self.env['ir.attachment'].create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        with self._mock_request():
+            res = attach._to_http_stream().get_response(as_attachment=True)
+        # A plain CDN URL cannot carry a per-request disposition, forced or not.
+        self.assertNotIn('cdn.example.com', res.headers['Location'])
+        self.assertEqual(
+            self._presign_params(bucket)['ResponseContentDisposition'],
+            'attachment; filename=private.pdf')
+        self.assertLessEqual(res.cache_control.max_age, S3_PRESIGNED_MAX_AGE)
+
     def test_to_http_stream_public_attachment_falls_back_to_presigned_without_public_url(self):
         bucket, _ = self._patch_bucket()
         Attachment = self.env['ir.attachment']
@@ -3149,6 +3201,16 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
         attach = self._s3_attachment('remote.txt', b'hello')
         attach.public = True
+        key = attach.store_fname[len('s3://'):]
+        self.assertEqual(attach.s3_filestore_url, self.env['ir.attachment']._get_s3_public_url(key))
+        bucket.meta.client.generate_presigned_url.assert_not_called()
+
+    def test_compute_s3_filestore_url_uses_public_url_for_private_attachment_when_forced(self):
+        bucket, _store = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        attach = self._s3_attachment('remote.txt', b'hello')
+        attach.public = False
         key = attach.store_fname[len('s3://'):]
         self.assertEqual(attach.s3_filestore_url, self.env['ir.attachment']._get_s3_public_url(key))
         bucket.meta.client.generate_presigned_url.assert_not_called()

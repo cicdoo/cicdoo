@@ -33,16 +33,34 @@
                                     <label for="s3_filestore_key_prefix" class="col-lg-3"/>
                                     <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
                                 </div>
-                                <div class="row mt8">
+                            </div>
+                        </setting>
+                        <setting id="s3_filestore_public_cdn_setting" string="Public CDN"
+                                 invisible="ir_attachment_location != 's3'">
+                            <div class="content-group">
+                                <div class="row mt16">
                                     <label for="s3_filestore_public_url" class="col-lg-3"/>
                                     <field name="s3_filestore_public_url" class="col-lg-6"
                                            placeholder="https://cdn.example.com or https://pub-xxxx.r2.dev"/>
                                 </div>
                                 <div class="text-muted">
                                     Only used for attachments already flagged Public in Odoo (website images,
-                                    public documents). This URL/bucket must itself be publicly readable
-                                    (e.g. a CDN or R2 public-bucket domain). Private attachments keep using
-                                    short-lived presigned URLs regardless of this setting.
+                                    public documents), unless "Serve All Attachments via Public CDN" below is
+                                    enabled. This URL/bucket must itself be publicly readable.
+                                </div>
+                                <div class="row mt16">
+                                    <field name="s3_filestore_public_cdn_all_attachments" class="oe_inline"/>
+                                    <label for="s3_filestore_public_cdn_all_attachments"/>
+                                </div>
+                                <div class="text-muted">
+                                    <b>Warning:</b> when enabled, every S3-backed attachment — including ones
+                                    not flagged Public, such as employee documents or private uploads — is
+                                    served from the Public CDN Base URL above as a permanent, unsigned link
+                                    instead of a short-lived presigned URL. Anyone who obtains such a link can
+                                    fetch that file indefinitely, even after their Odoo access to it is
+                                    revoked. Only enable this if the bucket/CDN content is meant to be
+                                    effectively public. Has no effect unless the Public CDN Base URL above is
+                                    also set.
                                 </div>
                             </div>
                         </setting>
