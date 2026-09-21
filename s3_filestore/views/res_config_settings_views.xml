@@ -82,6 +82,11 @@
                                  invisible="ir_attachment_location != 's3'">
                             <field name="s3_filestore_sync_concurrency"/>
                         </setting>
+                        <setting id="s3_filestore_read_setting" string="Read Concurrency"
+                                 help="Number of distinct S3 objects fetched in parallel when a view needs several attachments at once (e.g. Kanban avatars)."
+                                 invisible="ir_attachment_location != 's3'">
+                            <field name="s3_filestore_read_concurrency"/>
+                        </setting>
                         <setting id="s3_filestore_dashboard_setting">
                             <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"
                                     string="Open S3 Sync Dashboard" icon="oi-arrow-right" class="btn-link"/>

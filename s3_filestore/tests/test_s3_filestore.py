@@ -171,6 +171,13 @@ class TestS3Filestore(TransactionCase):
             store[Key] = Fileobj.read()
             record(Key, ExtraArgs or {})
 
+        def fake_get_object(Bucket, Key):
+            if Key not in store:
+                raise ClientError({'Error': {'Code': '404'}}, 'GetObject')
+            return {
+                'Body': MagicMock(read=lambda size=None: store[Key][:size] if size is not None else store[Key]),
+            }
+
         bucket = MagicMock()
         bucket.name = 'test-bucket'
         bucket.Object.side_effect = fake_object
@@ -182,6 +189,7 @@ class TestS3Filestore(TransactionCase):
         bucket.object_metadata = metadata
         bucket.meta.client.head_object.side_effect = fake_head_object
         bucket.meta.client.copy_object.side_effect = fake_copy_object
+        bucket.meta.client.get_object.side_effect = fake_get_object
 
         patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
         patcher.start()
@@ -388,6 +396,72 @@ class TestS3Filestore(TransactionCase):
             {'Error': {'Code': 'InternalError'}}, 'GetObject')
         with self.assertRaises(ClientError):
             Attachment._file_read(fname)
+
+    def test_get_read_concurrency_default_and_ceiling(self):
+        Attachment = self.env['ir.attachment']
+        self.assertEqual(Attachment._get_read_concurrency(), 16)
+        self.icp.set_param('s3_filestore.read_concurrency', '999')
+        self.assertEqual(Attachment._get_read_concurrency(), 32)
+
+    def test_compute_raw_dedupes_shared_store_fname(self):
+        bucket, store = self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        content = b'shared avatar bytes'
+        att1 = Attachment.create({'name': 'a1', 'raw': content})
+        att2 = Attachment.create({'name': 'a2', 'raw': content})
+        self.assertEqual(att1.store_fname, att2.store_fname)
+
+        (att1 + att2).invalidate_recordset(['raw'])
+        bucket.meta.client.get_object.reset_mock()
+        both = att1 + att2
+        self.assertEqual(both.mapped('raw'), [content, content])
+        self.assertEqual(bucket.meta.client.get_object.call_count, 1)
+
+    def test_compute_raw_parallelizes_distinct_s3_reads(self):
+        self._patch_bucket()
+        Attachment = self.env['ir.attachment']
+        atts = Attachment.browse([
+            Attachment.create({'name': 'a%s' % i, 'raw': ('content %s' % i).encode()}).id
+            for i in range(5)
+        ])
+        self.icp.set_param('s3_filestore.read_concurrency', '3')
+        atts.invalidate_recordset(['raw'])
+
+        executor_calls = []
+
+        class RecordingExecutor(_SequentialExecutor):
+            def __init__(self, max_workers=None):
+                executor_calls.append(max_workers)
+                super().__init__(max_workers)
+
+        with patch(
+                'odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', RecordingExecutor):
+            values = atts.mapped('raw')
+
+        self.assertEqual(executor_calls, [3])
+        self.assertEqual(values, [('content %s' % i).encode() for i in range(5)])
+
+    def test_compute_raw_leaves_local_attachments_untouched(self):
+        bucket, _store = self._patch_bucket()
+        s3_att = self.env['ir.attachment'].create({'name': 's3', 'raw': b'on s3'})
+        local_att = self._create_local_attachment('local', b'on disk')
+        self.assertTrue(s3_att.store_fname.startswith('s3://'))
+        self.assertFalse(local_att.store_fname and local_att.store_fname.startswith('s3://'))
+
+        (s3_att + local_att).invalidate_recordset(['raw'])
+        bucket.meta.client.get_object.reset_mock()
+        self.assertEqual(s3_att.raw, b'on s3')
+        self.assertEqual(local_att.raw, b'on disk')
+        self.assertEqual(bucket.meta.client.get_object.call_count, 1)
+
+    def test_compute_raw_propagates_s3_client_error(self):
+        bucket, _ = self._patch_bucket()
+        att = self.env['ir.attachment'].create({'name': 'a1', 'raw': b'hello world'})
+        att.invalidate_recordset(['raw'])
+        bucket.meta.client.get_object.side_effect = ClientError(
+            {'Error': {'Code': 'InternalError'}}, 'GetObject')
+        with self.assertRaises(ClientError):
+            att.raw
 
     def test_file_delete_refcount(self):
         bucket, store = self._patch_bucket()
@@ -1579,8 +1653,10 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('ir_attachment.location', 'file')
         original_store_fname = attach.store_fname
 
-        bucket.Object.side_effect = None
-        bucket.Object.return_value.get.side_effect = ClientError(
+        # _sync_ids() reads the source payload via attach.raw, i.e. _compute_raw(),
+        # which for an S3-backed row goes through _s3_batch_read()'s low-level
+        # client rather than _file_read()'s bucket.Object(...).get().
+        bucket.meta.client.get_object.side_effect = ClientError(
             {'Error': {'Code': 'InternalError'}}, 'GetObject')
 
         failures, _skipped = self.env['ir.attachment']._sync_ids_from_s3(self.env, [attach.id])

@@ -42,6 +42,12 @@ except ImportError:
 S3_MARKER = 's3://'
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
 SYNC_BATCH_SIZE = 100
+# Defaults/ceiling for s3_filestore.read_concurrency (_get_read_concurrency()).
+# Higher than the sync concurrency ceiling: a failed read simply fails and
+# reraises for its own key, it cannot cascade into another row's write the way
+# a sync relocation can, so there is no serialization hazard to bound against.
+DEFAULT_READ_CONCURRENCY = 16
+MAX_READ_CONCURRENCY = 32
 # Keys per reconciliation merge window. ListObjects caps a request at 1000, so
 # this is ~10 requests per side per window.
 RECONCILE_BATCH_SIZE = 10000
@@ -930,6 +936,22 @@ class IrAttachment(models.Model):
         icp = self.env['ir.config_parameter'].sudo()
         concurrency = int(icp.get_param('s3_filestore.sync_concurrency', '1') or '1')
         return max(1, min(concurrency, 8))
+
+    @api.model
+    def _get_read_concurrency(self):
+        """How many distinct S3 keys _compute_raw() fetches in parallel.
+
+        Unlike _get_sync_concurrency(), a read that fails only fails its own
+        key -- there is no write to cascade into another row, so this can
+        default higher than the sync ceiling. Raise s3_filestore.read_concurrency
+        (ceiling MAX_READ_CONCURRENCY) if a view still asks for more keys than
+        the default comfortably batches.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        concurrency = int(
+            icp.get_param('s3_filestore.read_concurrency', str(DEFAULT_READ_CONCURRENCY))
+            or DEFAULT_READ_CONCURRENCY)
+        return max(1, min(concurrency, MAX_READ_CONCURRENCY))
 
     @api.model
     def _get_sync_batch_size(self):
@@ -2123,6 +2145,50 @@ class IrAttachment(models.Model):
         icp.set_param('s3_filestore.sync_back_last_error', '')
         self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
         return {'already_running': False}
+
+    def _s3_batch_read(self, fnames):
+        """``{fname: bytes}`` for each distinct S3-backed ``store_fname`` in ``fnames``.
+
+        Goes through the low-level client (``bucket.meta.client.get_object``)
+        rather than ``bucket.Object(key).get()``: botocore's client is
+        documented thread-safe, a boto3 resource is not, and this module
+        already treats that as load-bearing -- _get_s3_bucket() caches one
+        Bucket resource per cursor, and the sync dispatcher gives every
+        worker thread its own cursor/bucket rather than sharing one across
+        threads. Reusing the cached resource across this executor's threads
+        would reintroduce exactly that hazard.
+        """
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+
+        def read_one(fname):
+            key = fname[len(S3_MARKER):]
+            try:
+                return fname, client.get_object(Bucket=bucket.name, Key=key)['Body'].read()
+            except ClientError:
+                _logger.exception("Failed to read s3 key %s", key)
+                raise
+
+        with ThreadPoolExecutor(max_workers=min(len(fnames), self._get_read_concurrency())) as executor:
+            return dict(executor.map(read_one, fnames))
+
+    @api.depends('store_fname', 'db_datas')
+    def _compute_raw(self):
+        s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))
+        non_s3 = self - s3_records
+        if non_s3:
+            super(IrAttachment, non_s3)._compute_raw()
+        if not s3_records:
+            return
+
+        by_fname = defaultdict(list)
+        for attach in s3_records:
+            by_fname[attach.store_fname].append(attach)
+        data_by_fname = self._s3_batch_read(list(by_fname))
+        for fname, attaches in by_fname.items():
+            data = data_by_fname[fname]
+            for attach in attaches:
+                attach.raw = data
 
     @api.model
     def _file_read(self, fname, size=None):
