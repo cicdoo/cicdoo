@@ -31,9 +31,10 @@ All configuration is plain `ir.config_parameter` values, exposed through a
   rewriting its key onto this base instead of a short-lived presigned URL —
   see "Public/CDN URL serving" below.
 - `s3_filestore.public_cdn_all_attachments` — optional boolean, defaults to
-  `False`. When set, *every* S3-backed attachment is served from
-  `s3_filestore.public_url` regardless of its own `public` flag (still a
-  no-op unless `public_url` is also configured) — see "Public/CDN URL
+  `False`. When set, the Kanban-card/Gantt-thumbnail/avatar-widget preview
+  fields (`image_128`, `image_256`, `avatar_128`, `avatar_256`) are served
+  from `s3_filestore.public_url` regardless of their own `public` flag (still
+  a no-op unless `public_url` is also configured) — see "Public/CDN URL
   serving" below for the security trade-off this makes.
 - `s3_filestore.access_key_id`, `s3_filestore.secret_access_key` — static
   credentials; falls back to boto3's default credential chain (IAM role,
@@ -241,16 +242,36 @@ configured `s3_filestore.public_url` base lets `_to_http_stream()` redirect
 to a stable, CDN-cacheable URL instead. A private attachment, or a public
 one with no `public_url` configured, always falls back to a presigned URL.
 
-Setting `s3_filestore.public_cdn_all_attachments` overrides this per-attachment
-check entirely: with it on (and `public_url` configured), *every* S3-backed
-attachment — private ones included — takes the public/CDN branch. This is an
-explicit, off-by-default performance/security trade-off: it removes the
-presigned-URL round trip (and its ~5-minute re-sign cost) from every view that
-loads attachments, such as Employees or Products, at the cost of making every
-attachment's URL permanent and unsigned. The *first* fetch of an attachment is
-still gated by Odoo's normal read-access check (this flag only changes what
+Setting `s3_filestore.public_cdn_all_attachments` overrides the per-attachment
+`public` check, but only for attachments whose `res_field` is one of
+`_S3_PUBLIC_CDN_FORCED_FIELDS` (`image_128`, `image_256`, `avatar_128`,
+`avatar_256`) — `_s3_public_cdn_forced()` checks the field name before it
+even reads the config parameter. These are the small preview sizes
+`image.mixin`/`avatar.mixin` define and are what Kanban card images, Gantt
+row thumbnails (`web_gantt`'s `thumbnails=` view attribute), and the
+`avatar_user` widget actually request; `image_512`/`image_1024`/`image_1920`
+(full form-view images) and plain document attachments with no `res_field`
+are never affected, whatever this flag is set to. This is an explicit,
+off-by-default performance/security trade-off: it removes the presigned-URL
+round trip (and its ~5-minute re-sign cost) from the thumbnails loaded by
+views such as Employees or Products, at the cost of making those thumbnails'
+URLs permanent and unsigned. The *first* fetch of an attachment is still
+gated by Odoo's normal read-access check (this flag only changes what
 happens to the URL afterward), but anyone who obtains a URL after that can
-fetch that object indefinitely, even once their Odoo access to it is revoked.
+fetch that thumbnail indefinitely, even once their Odoo access to it is
+revoked.
+
+Note that `avatar_128`/`avatar_256` are included in the allowlist for
+forward-compatibility and to match the field's naming convention, but as of
+this writing no model in Odoo core (`ce`/`ee`) or this addons repo stores
+`avatar_128`/`avatar_256` with `store=True` — `avatar.mixin`'s
+`_compute_avatar_128()` overrides are all non-stored computes. Odoo's
+`Binary._get_attrs()` forces `attachment=False` on any non-stored
+Binary/Image field, so no `ir.attachment` row with `res_field='avatar_128'`
+is ever created, and `ir.binary._record_to_stream()` never reaches this
+module's `_to_http_stream()` for it — it computes the bytes in Python from
+the stored `image_128` field instead. In practice, today, this setting's
+real effect is entirely through `image_128`/`image_256`.
 
 An editor save that resolves a `<img src>` pointing at this public/CDN base
 back to its own attachment (rather than re-downloading the bytes) is a

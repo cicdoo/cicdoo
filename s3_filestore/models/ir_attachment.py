@@ -76,6 +76,13 @@ GENERIC_MIMETYPE = 'application/octet-stream'
 # Codes S3/R2 use for "the object is not there". A dangling s3:// pointer is a
 # filestore integrity problem, not a repair error, and must not poison the run.
 _S3_MISSING_ERROR_CODES = frozenset(('404', 'NoSuchKey', 'NotFound'))
+# Preview-image field names Kanban cards, Gantt row thumbnails (web_gantt's
+# `thumbnails=` view attribute) and the avatar_user widget request --
+# image.mixin/avatar.mixin's *_128/*_256 sizes. Deliberately excludes
+# image_512/1024/1920 (full form-view images) and every non-image
+# attachment: forcing the public/CDN branch here can only ever expose a
+# low-res thumbnail, never a private document or a full-resolution image.
+_S3_PUBLIC_CDN_FORCED_FIELDS = frozenset(('image_128', 'image_256', 'avatar_128', 'avatar_256'))
 # guess_mimetype() only fingerprints a header. Enough for the text formats that
 # need a body (SVG needs to reach '/svg'), far short of a whole object.
 S3_SNIFF_BYTES = 64 * 1024
@@ -322,17 +329,19 @@ class IrAttachment(models.Model):
             return None
         return base.rstrip('/') + '/' + key
 
-    @api.model
     def _s3_public_cdn_forced(self):
-        """Whether every S3-backed attachment should be served via the public/CDN
+        """Whether this S3-backed attachment should be served via the public/CDN
         base URL regardless of its own `public` flag.
 
-        Opt-in performance trade-off (res.config.settings): removes the
-        per-request presigned-URL round trip and lets a CDN/browser cache the
-        response indefinitely, at the cost of making every attachment's URL
-        permanent and unsigned. Only takes effect once `s3_filestore.public_url`
-        is also configured -- callers still fall back to presigned when it isn't.
+        Scoped to _S3_PUBLIC_CDN_FORCED_FIELDS -- the Kanban-card/Gantt-thumbnail/
+        avatar_user-widget preview sizes -- rather than every attachment, so
+        enabling this can never turn a private document or full-resolution image
+        into a permanent unsigned link, only these small previews. Also a no-op
+        unless `s3_filestore.public_url` is configured -- callers still fall
+        back to presigned when it isn't.
         """
+        if self.res_field not in _S3_PUBLIC_CDN_FORCED_FIELDS:
+            return False
         icp = self.env['ir.config_parameter'].sudo()
         return str2bool(icp.get_param('s3_filestore.public_cdn_all_attachments'), False)
 
@@ -352,10 +361,9 @@ class IrAttachment(models.Model):
     def _compute_s3_filestore_url(self):
         s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))
         (self - s3_records).s3_filestore_url = False
-        force_cdn = self._s3_public_cdn_forced()
         for attach in s3_records:
             key = attach.store_fname[len(S3_MARKER):]
-            url = (attach.public or force_cdn) and attach._get_s3_public_url(key)
+            url = (attach.public or attach._s3_public_cdn_forced()) and attach._get_s3_public_url(key)
             if not url:
                 try:
                     url = attach._get_s3_presigned_url(key)
@@ -2488,6 +2496,9 @@ class IrAttachment(models.Model):
         # that check already passed), not through this flag. Without this they
         # fall back to short-lived presigned URLs a CDN can't cache, even though
         # every visitor is served the same bytes.
+        # _s3_public_cdn_forced() only returns True for the small Kanban/Gantt/
+        # avatar-widget preview fields (see _S3_PUBLIC_CDN_FORCED_FIELDS) -- it
+        # can never widen this to a private document or a full-size image.
         is_public = self.public or (
             self.res_model == 'website' and self.res_field in ('logo', 'favicon')
         ) or self._s3_public_cdn_forced()

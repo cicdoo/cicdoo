@@ -22,7 +22,7 @@ class ResConfigSettings(models.TransientModel):
     s3_filestore_public_url = fields.Char(
         string="Public URL / CDN Base URL", config_parameter='s3_filestore.public_url', groups='base.group_system')
     s3_filestore_public_cdn_all_attachments = fields.Boolean(
-        string="Serve All Attachments via Public CDN",
+        string="Serve Kanban/Gantt/Avatar Thumbnails via Public CDN",
         config_parameter='s3_filestore.public_cdn_all_attachments',
         default=False, groups='base.group_system')
     s3_filestore_access_key_id = fields.Char(

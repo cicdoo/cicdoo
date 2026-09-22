@@ -1027,6 +1027,7 @@ class TestS3Filestore(TransactionCase):
         Attachment = self.env['ir.attachment']
         attach = Attachment.create({
             'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'image_128', 'res_id': 1,
         })
         key = attach.store_fname[len('s3://'):]
         stream = attach._to_http_stream()
@@ -1040,10 +1041,51 @@ class TestS3Filestore(TransactionCase):
         Attachment = self.env['ir.attachment']
         attach = Attachment.create({
             'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'image_128', 'res_id': 1,
         })
         stream = attach._to_http_stream()
         self.assertEqual(stream.type, 'url')
         bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_forced_public_cdn_has_no_effect_on_plain_attachment(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_forced_public_cdn_has_no_effect_on_full_size_image(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'full.png', 'raw': b'fake png', 'mimetype': 'image/png', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'image_1920', 'res_id': 1,
+        })
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        bucket.meta.client.generate_presigned_url.assert_called_once()
+
+    def test_to_http_stream_forced_public_cdn_covers_avatar_128_field_name(self):
+        bucket, _ = self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
+        Attachment = self.env['ir.attachment']
+        attach = Attachment.create({
+            'name': 'avatar.png', 'raw': b'fake png', 'mimetype': 'image/png', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'avatar_128', 'res_id': 1,
+        })
+        key = attach.store_fname[len('s3://'):]
+        stream = attach._to_http_stream()
+        self.assertEqual(stream.type, 'url')
+        self.assertEqual(stream.url, 'https://cdn.example.com/' + key)
+        bucket.meta.client.generate_presigned_url.assert_not_called()
 
     def test_to_http_stream_private_attachment_still_presigned_by_default(self):
         bucket, _ = self._patch_bucket()
@@ -1062,6 +1104,7 @@ class TestS3Filestore(TransactionCase):
         self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
         attach = self.env['ir.attachment'].create({
             'name': 'private.pdf', 'raw': b'%PDF-1.4 fake', 'mimetype': 'application/pdf', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'image_128', 'res_id': 1,
         })
         with self._mock_request():
             res = attach._to_http_stream().get_response(as_attachment=True)
@@ -3285,8 +3328,10 @@ class TestS3Filestore(TransactionCase):
         bucket, _store = self._patch_bucket()
         self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
         self.icp.set_param('s3_filestore.public_cdn_all_attachments', 'True')
-        attach = self._s3_attachment('remote.txt', b'hello')
-        attach.public = False
+        attach = self.env['ir.attachment'].create({
+            'name': 'remote.txt', 'raw': b'hello', 'public': False,
+            'res_model': 'hr.employee', 'res_field': 'image_128', 'res_id': 1,
+        })
         key = attach.store_fname[len('s3://'):]
         self.assertEqual(attach.s3_filestore_url, self.env['ir.attachment']._get_s3_public_url(key))
         bucket.meta.client.generate_presigned_url.assert_not_called()
