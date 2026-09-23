@@ -1,0 +1,31 @@
+<odoo>
+    <record id="view_mcp_api_key_wizard_form" model="ir.ui.view">
+        <field name="name">mcp.api.key.wizard.form</field>
+        <field name="model">mcp.api.key.wizard</field>
+        <field name="arch" type="xml">
+            <form>
+                <sheet>
+                    <h3 class="fw-bold">Name your MCP key</h3>
+                    <p>This key only authenticates against the MCP server endpoint (/mcp); it
+                        cannot be used for general RPC.</p>
+                    <field name="name" placeholder="What's this key for?"/>
+                    <h3 class="fw-bold">Give a duration for the key's validity</h3>
+                    <field name="duration"/>
+                    <field name="expiration_date" invisible="duration != '-1'"/>
+                    <footer>
+                        <button name="make_key" type="object" string="Generate key" class="btn-primary"/>
+                        <button special="cancel" string="Cancel" class="btn-secondary"/>
+                    </footer>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_mcp_api_key_wizard" model="ir.actions.act_window">
+        <field name="name">Generate MCP API Key</field>
+        <field name="res_model">mcp.api.key.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_mcp_api_key_wizard_form"/>
+        <field name="target">new</field>
+    </record>
+</odoo>

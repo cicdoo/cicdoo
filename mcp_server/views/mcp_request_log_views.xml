@@ -1,0 +1,48 @@
+<odoo>
+    <record id="view_mcp_request_log_list" model="ir.ui.view">
+        <field name="name">mcp.request.log.list</field>
+        <field name="model">mcp.request.log</field>
+        <field name="arch" type="xml">
+            <list create="false" edit="false" delete="false">
+                <field name="create_date"/>
+                <field name="user_id"/>
+                <field name="method"/>
+                <field name="target"/>
+                <field name="model_name"/>
+                <field name="duration_ms"/>
+                <field name="is_error"/>
+                <field name="ip"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mcp_request_log_form" model="ir.ui.view">
+        <field name="name">mcp.request.log.form</field>
+        <field name="model">mcp.request.log</field>
+        <field name="arch" type="xml">
+            <form create="false" edit="false" delete="false">
+                <sheet>
+                    <group>
+                        <field name="create_date"/>
+                        <field name="user_id"/>
+                        <field name="apikey_id"/>
+                        <field name="method"/>
+                        <field name="target"/>
+                        <field name="model_name"/>
+                        <field name="duration_ms"/>
+                        <field name="is_error"/>
+                        <field name="ip"/>
+                        <field name="request_id"/>
+                    </group>
+                    <field name="error_message" invisible="not is_error"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_mcp_request_log" model="ir.actions.act_window">
+        <field name="name">Request Log</field>
+        <field name="res_model">mcp.request.log</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

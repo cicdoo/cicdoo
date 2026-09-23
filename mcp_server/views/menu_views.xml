@@ -1,0 +1,28 @@
+<odoo>
+    <record id="view_users_form_mcp_key" model="ir.ui.view">
+        <field name="name">res.users.form.mcp.key</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form_simple_modif"/>
+        <field name="arch" type="xml">
+            <xpath expr="//button[@name='api_key_wizard']" position="after">
+                <button name="%(mcp_server.action_mcp_api_key_wizard)d" string="New MCP API Key"
+                        type="action" class="btn btn-secondary"/>
+            </xpath>
+        </field>
+    </record>
+
+    <menuitem id="menu_mcp_server_root"
+              name="MCP Server"
+              sequence="100"
+              groups="mcp_server.group_mcp_admin"/>
+    <menuitem id="menu_mcp_model_access"
+              name="Model Access"
+              parent="menu_mcp_server_root"
+              action="action_mcp_model_access"
+              sequence="10"/>
+    <menuitem id="menu_mcp_request_log"
+              name="Request Log"
+              parent="menu_mcp_server_root"
+              action="action_mcp_request_log"
+              sequence="20"/>
+</odoo>
