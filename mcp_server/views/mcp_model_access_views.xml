@@ -5,6 +5,7 @@
         <field name="arch" type="xml">
             <list>
                 <field name="model_name"/>
+                <field name="template_id"/>
                 <field name="allow_search"/>
                 <field name="allow_read"/>
                 <field name="allow_create"/>
@@ -25,6 +26,7 @@
                 <sheet>
                     <group>
                         <field name="model_id"/>
+                        <field name="template_id"/>
                         <field name="active"/>
                         <field name="description"/>
                     </group>
@@ -41,6 +43,15 @@
                         <field name="max_records"/>
                         <field name="extra_domain" placeholder="[[&quot;active&quot;, &quot;=&quot;, true]]"/>
                     </group>
+                    <group string="Custom Methods">
+                        <field name="allow_call_method"/>
+                    </group>
+                    <field name="method_ids" invisible="not allow_call_method">
+                        <list editable="bottom">
+                            <field name="method_name"/>
+                            <field name="description"/>
+                        </list>
+                    </field>
                 </sheet>
             </form>
         </field>

@@ -24,7 +24,11 @@ DISPATCH = {
 
 def _extract_target(method, params):
     if method == 'tools/call':
-        return params.get('name'), (params.get('arguments') or {}).get('model')
+        name = params.get('name')
+        arguments = params.get('arguments') or {}
+        if name == 'odoo_call_method' and arguments.get('method'):
+            name = "odoo_call_method:%s" % arguments['method']
+        return name, arguments.get('model')
     if method == 'resources/read':
         return params.get('uri'), None
     if method == 'prompts/get':

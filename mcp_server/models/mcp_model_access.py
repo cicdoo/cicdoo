@@ -33,6 +33,17 @@ class McpModelAccess(models.Model):
         help="Binary-typed fields (images, attachments, ...) are stripped from tool "
              "results unless this is enabled, to keep payloads small and out of LLM context.",
     )
+    allow_call_method = fields.Boolean(
+        string="Allow custom method calls", default=False,
+        help="Enables the odoo_call_method tool for the methods listed below.",
+    )
+    method_ids = fields.One2many('mcp.access.method', 'access_id', string="Allow-Listed Methods")
+
+    template_id = fields.Many2one(
+        'mcp.access.template', string="Access Template", ondelete='cascade', index=True,
+        help="Leave empty for a global rule that applies to every MCP caller. Set it to "
+             "scope this rule to users who are a member of one of the template's groups.",
+    )
 
     max_records = fields.Integer(string="Max records per search", default=80, required=True)
     extra_domain = fields.Char(
@@ -43,7 +54,8 @@ class McpModelAccess(models.Model):
     description = fields.Text(help="Shown to the LLM to explain what this model is for.")
 
     _sql_constraints = [
-        ('model_uniq', 'unique(model_id)', "A model can only have one MCP access entry."),
+        ('model_template_uniq', 'unique(model_id, template_id)',
+         "A model can only have one MCP access entry per template (and one global entry)."),
     ]
 
     @api.constrains('extra_domain')
@@ -88,11 +100,23 @@ class McpModelAccess(models.Model):
 
     @api.model
     @tools.ormcache('model_name')
-    def _get(self, model_name):
-        """Cached lookup of the access row for a model, keyed by model name.
-        Returns None when the model isn't allow-listed (default-deny)."""
-        record = self.sudo().search([('model_name', '=', model_name)], limit=1)
-        return record.id or None
+    def _get_all(self, model_name):
+        """Cached lookup of every access row (global + all templates) for a
+        model, keyed by model name. User-independent, so safely cacheable:
+        which of these rows actually apply to the current user is resolved
+        live in _effective_rows(), never cached."""
+        records = self.sudo().search([('model_name', '=', model_name)])
+        return tuple(records.ids)
+
+    def _effective_rows(self, model_name):
+        """The access rows that apply to the current user for a model: the
+        global row (template_id empty) plus any active template row whose
+        template the current user belongs to."""
+        rows = self.sudo().browse(self._get_all(model_name))
+        return rows.filtered(
+            lambda a: not a.template_id
+            or (a.template_id.active and a.template_id.group_ids & self.env.user.groups_id)
+        )
 
     def _get_extra_domain(self):
         self.ensure_one()

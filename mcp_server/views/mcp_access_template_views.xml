@@ -1,0 +1,52 @@
+<odoo>
+    <record id="view_mcp_access_template_list" model="ir.ui.view">
+        <field name="name">mcp.access.template.list</field>
+        <field name="model">mcp.access.template</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="group_ids" widget="many2many_tags"/>
+                <field name="active" column_invisible="True"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="view_mcp_access_template_form" model="ir.ui.view">
+        <field name="name">mcp.access.template.form</field>
+        <field name="model">mcp.access.template</field>
+        <field name="arch" type="xml">
+            <form>
+                <sheet>
+                    <group>
+                        <field name="name"/>
+                        <field name="active"/>
+                        <field name="group_ids" widget="many2many_tags"/>
+                    </group>
+                    <notebook>
+                        <page string="Model Access">
+                            <field name="model_access_ids">
+                                <list editable="bottom">
+                                    <field name="model_id"/>
+                                    <field name="allow_search"/>
+                                    <field name="allow_read"/>
+                                    <field name="allow_create"/>
+                                    <field name="allow_write"/>
+                                    <field name="allow_unlink"/>
+                                    <field name="allow_as_resource"/>
+                                    <field name="allow_call_method"/>
+                                    <field name="max_records"/>
+                                </list>
+                            </field>
+                        </page>
+                    </notebook>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_mcp_access_template" model="ir.actions.act_window">
+        <field name="name">Access Templates</field>
+        <field name="res_model">mcp.access.template</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

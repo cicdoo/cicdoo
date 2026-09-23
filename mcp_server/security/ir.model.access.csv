@@ -5,3 +5,5 @@ access_mcp_api_key_wizard_user,mcp.api.key.wizard user,model_mcp_api_key_wizard,
 access_mcp_api_key_show_user,mcp.api.key.show user,model_mcp_api_key_show,base.group_user,1,0,1,0
 access_mcp_oauth_client_admin,mcp.oauth.client admin,model_mcp_oauth_client,group_mcp_admin,1,1,1,1
 access_mcp_oauth_code_admin,mcp.oauth.code admin,model_mcp_oauth_code,group_mcp_admin,1,0,0,0
+access_mcp_access_template_admin,mcp.access.template admin,model_mcp_access_template,group_mcp_admin,1,1,1,1
+access_mcp_access_method_admin,mcp.access.method admin,model_mcp_access_method,group_mcp_admin,1,1,1,1

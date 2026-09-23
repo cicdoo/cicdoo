@@ -4,7 +4,7 @@ import re
 from odoo.exceptions import AccessError
 
 from . import jsonrpc, meta
-from .tools import _get_access, _visible_fields
+from .tools import _get_access, _visible_fields, list_exposed_models
 
 TEMPLATE_URI = 'odoo://{model}/{id}'
 _TEMPLATE_RE = re.compile(r'^odoo://(?P<model>[a-zA-Z0-9_.]+)/(?P<id>\d+)$')
@@ -92,19 +92,7 @@ def handle_resources_read(env, params, request_meta):
         return _read_result(contents, ttl=60000, scope='private')
 
     if uri == 'odoo://ir.model/exposed':
-        accesses = env['mcp.model.access'].sudo().search([])
-        items = [{
-            'model': a.model_name,
-            'description': a.description or a.model_id.name,
-            'allow_search': a.allow_search,
-            'allow_read': a.allow_read,
-            'allow_create': a.allow_create,
-            'allow_write': a.allow_write,
-            'allow_unlink': a.allow_unlink,
-            'allow_as_resource': a.allow_as_resource,
-        } for a in accesses if any((a.allow_search, a.allow_read, a.allow_create,
-                                     a.allow_write, a.allow_unlink, a.allow_as_resource))]
-        return _read_result([_json_content(uri, items)], ttl=300000, scope='public')
+        return _read_result([_json_content(uri, list_exposed_models(env))], ttl=300000, scope='public')
 
     match = _TEMPLATE_RE.match(uri)
     if not match:
@@ -112,8 +100,8 @@ def handle_resources_read(env, params, request_meta):
 
     model = match.group('model')
     record_id = int(match.group('id'))
-    access = _get_access(env, model)
-    if not access or not access.allow_as_resource:
+    access = _get_access(env, model, flag='allow_as_resource')
+    if not access:
         raise _not_found(uri)
 
     try:

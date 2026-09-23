@@ -20,6 +20,11 @@
               parent="menu_mcp_server_root"
               action="action_mcp_model_access"
               sequence="10"/>
+    <menuitem id="menu_mcp_access_template"
+              name="Access Templates"
+              parent="menu_mcp_server_root"
+              action="action_mcp_access_template"
+              sequence="15"/>
     <menuitem id="menu_mcp_request_log"
               name="Request Log"
               parent="menu_mcp_server_root"
