@@ -3,6 +3,7 @@ import datetime
 from odoo import api, fields, models, _
 from odoo.addons.base.models.res_users import check_identity
 from odoo.exceptions import AccessError
+from odoo.http import request
 
 
 class McpApiKeyWizard(models.TransientModel):
@@ -56,11 +57,39 @@ class McpApiKeyWizard(models.TransientModel):
     def make_key(self):
         self._check_access_make_key()
         key = self.env['res.users.apikeys']._generate_mcp_key(self.name, self.expiration_date)
+        show = self.env['mcp.api.key.show'].create({'key': key})
         return {
             'type': 'ir.actions.act_window',
-            'res_model': 'res.users.apikeys.show',
+            'res_model': 'mcp.api.key.show',
+            'res_id': show.id,
             'name': _("MCP API Key Ready"),
             'views': [(False, 'form')],
             'target': 'new',
-            'context': {'default_key': key},
         }
+
+
+class McpApiKeyShow(models.TransientModel):
+    """Displays the plaintext key once, plus the command to connect it.
+
+    Kept separate from res.users.apikeys.show (which this used to reuse)
+    because that view has no room for the connect command, and inheriting a
+    shared core view would leak MCP-specific text into the unrelated stock
+    "New API Key" flow.
+    """
+    _name = 'mcp.api.key.show'
+    _description = 'Show MCP API Key'
+
+    key = fields.Char(readonly=True)
+    connect_command = fields.Text(readonly=True, compute='_compute_connect_command')
+
+    @api.depends('key')
+    def _compute_connect_command(self):
+        if request:
+            base_url = request.httprequest.url_root.rstrip('/')
+        else:
+            base_url = self.env['ir.config_parameter'].sudo().get_param('web.base.url')
+        for show in self:
+            show.connect_command = (
+                'claude mcp add --transport http odoo %s/mcp '
+                '--header "Authorization: Bearer %s"' % (base_url, show.key or '')
+            )

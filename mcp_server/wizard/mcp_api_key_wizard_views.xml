@@ -28,4 +28,37 @@
         <field name="view_id" ref="view_mcp_api_key_wizard_form"/>
         <field name="target">new</field>
     </record>
+
+    <record id="view_mcp_api_key_show_form" model="ir.ui.view">
+        <field name="name">mcp.api.key.show.form</field>
+        <field name="model">mcp.api.key.show</field>
+        <field name="arch" type="xml">
+            <form>
+                <sheet>
+                    <h3 class="fw-bold">Write down your key</h3>
+                    <p>
+                        Here is your new MCP API key. It only authenticates against the
+                        MCP server endpoint (/mcp); it cannot be used for general RPC.
+                    </p>
+                    <p><code><field name="key" readonly="1"/></code></p>
+                    <p class="alert alert-warning" role="alert">
+                        <strong>Important:</strong>
+                        The key cannot be retrieved later, it is very important to store it securely.
+                    </p>
+                    <h3 class="fw-bold">Connect Claude Code</h3>
+                    <p>Run this to connect Claude Code:</p>
+                    <p><code><field name="connect_command" readonly="1"/></code></p>
+                    <p class="text-muted">
+                        Use scope <code>-s user</code> or <code>-s local</code> (the default) when
+                        running the command above. Do not use <code>-s project</code>: that scope
+                        writes into <code>.mcp.json</code>, which is meant to be committed to
+                        version control, and would leak this key to every repo collaborator.
+                    </p>
+                    <footer>
+                        <button special="cancel" data-hotkey="x" string="Done!"/>
+                    </footer>
+                </sheet>
+            </form>
+        </field>
+    </record>
 </odoo>
