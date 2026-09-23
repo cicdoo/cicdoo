@@ -1,5 +1,6 @@
 import base64
 import re
+from urllib.parse import urlparse
 
 from . import jsonrpc
 
@@ -50,6 +51,28 @@ def validate_origin(env, httprequest):
 
 def check_rate_limit(env, apikey_id):
     return env['mcp.request.log']._check_rate_limit(apikey_id)
+
+
+def resource_metadata_url(base_url):
+    return "%s/.well-known/oauth-protected-resource" % base_url
+
+
+def canonical_server_uri(base_url):
+    return "%s/mcp" % base_url
+
+
+def validate_resource(resource, base_url):
+    """Compares a client-supplied 'resource' against this server's canonical
+    URI (RFC 8707 Section 2): case-insensitive scheme/host, no trailing
+    slash, no fragment."""
+    if not resource:
+        return False
+    parsed = urlparse(resource)
+    if parsed.fragment:
+        return False
+    normalized = "%s://%s%s" % (
+        parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip('/'))
+    return normalized == canonical_server_uri(base_url)
 
 
 def validate_headers(httprequest, method, params):

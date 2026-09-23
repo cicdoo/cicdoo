@@ -25,4 +25,9 @@
               parent="menu_mcp_server_root"
               action="action_mcp_request_log"
               sequence="20"/>
+    <menuitem id="menu_mcp_oauth_client"
+              name="Registered OAuth Clients"
+              parent="menu_mcp_server_root"
+              action="action_mcp_oauth_client"
+              sequence="30"/>
 </odoo>

@@ -55,9 +55,12 @@ class MCPController(http.Controller):
 
         apikey_id, user_id = security.authenticate(env, request.httprequest)
         if not user_id:
+            base_url = request.httprequest.url_root.rstrip('/')
+            www_authenticate = 'Bearer realm="odoo-mcp", resource_metadata="%s"' % (
+                security.resource_metadata_url(base_url))
             return request.make_json_response(
                 {'error': 'Unauthorized: missing or invalid Bearer token for the "mcp" scope'},
-                status=401, headers=[('WWW-Authenticate', 'Bearer realm="odoo-mcp"')])
+                status=401, headers=[('WWW-Authenticate', www_authenticate)])
 
         if not security.check_rate_limit(env, apikey_id):
             return request.make_json_response(

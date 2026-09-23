@@ -9,4 +9,14 @@
         <field name="interval_type">days</field>
         <field name="active">True</field>
     </record>
+
+    <record id="ir_cron_mcp_oauth_code_prune" model="ir.cron">
+        <field name="name">MCP Server: Prune OAuth Authorization Codes</field>
+        <field name="model_id" ref="model_mcp_oauth_code"/>
+        <field name="state">code</field>
+        <field name="code">model._prune()</field>
+        <field name="interval_number">1</field>
+        <field name="interval_type">hours</field>
+        <field name="active">True</field>
+    </record>
 </odoo>

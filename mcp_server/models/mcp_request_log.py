@@ -56,6 +56,19 @@ class McpRequestLog(models.Model):
         return count < limit
 
     @api.model
+    def _check_rate_limit_ip(self, ip, config_param, default):
+        """Same window-count shape as _check_rate_limit, keyed on the caller's
+        IP instead of an apikey_id, for the pre-authentication OAuth endpoints."""
+        limit = int(self.env['ir.config_parameter'].sudo().get_param(config_param, default))
+        self.env.cr.execute(
+            "SELECT count(*) FROM mcp_request_log "
+            "WHERE ip = %s AND create_date > now() - interval '1 minute'",
+            [ip],
+        )
+        count = self.env.cr.fetchone()[0]
+        return count < limit
+
+    @api.model
     def _prune(self):
         days = int(self.env['ir.config_parameter'].sudo().get_param(
             'mcp_server.log_retention_days', 90))

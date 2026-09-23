@@ -23,12 +23,36 @@ collaborator. For a shared, committed connector, use Claude Code's
 `headersHelper` (an external command that prints headers at connect time)
 instead of a literal key.
 
+## Connecting Claude web/desktop
+
+Claude's web and desktop "Connectors" UI has no field for a static header — it
+always drives an OAuth flow. This module implements an OAuth 2.1 authorization
+server for exactly that case, so no key needs to be copied by hand:
+
+1. In Claude, add a connector pointing at `<your instance URL>/mcp`.
+2. Claude registers itself automatically (RFC 7591 Dynamic Client
+   Registration) and opens Odoo's login page if you're not already signed in.
+3. Approve the consent screen (shown once per client). Claude is redirected
+   back with an authorization code and exchanges it for an access token.
+
+The resulting token is, under the hood, an ordinary `mcp`-scoped API key
+(`res.users.apikeys`, scope `mcp`) minted in your name — it shows up in
+**MCP Server > Request Log** and can be revoked at any time from your user's
+own API keys list, exactly like a key generated via the wizard. It carries no
+refresh token: once it expires (`mcp_server.oauth_token_duration_days`,
+default 30, still capped by your own API key duration group limit), Claude
+simply re-runs the OAuth flow.
+
+Two `ir.config_parameter` settings control this:
+- `mcp_server.oauth_dynamic_registration_enabled` (default `True`): turn off
+  to close registration for a locked-down deployment. Existing registered
+  clients (**MCP Server > Registered OAuth Clients**) keep working; only new
+  registrations are blocked.
+- `mcp_server.oauth_token_duration_days` (default `30`): maximum lifetime of
+  an OAuth-issued token, still subject to the per-user API key duration cap.
+
 ## Troubleshooting
 
-- A connector added with **no `--header`** loops through OAuth discovery
-  (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`)
-  and 404s forever, by design: this module authenticates only via the `mcp`
-  bearer key, there is no OAuth authorization server.
 - **401** on `/mcp` means the key is missing, expired, or wrong-scope;
   regenerate it.
 - An empty `tools/list` / `odoo_list_models` result means no model is
