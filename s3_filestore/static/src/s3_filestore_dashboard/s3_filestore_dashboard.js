@@ -1,23 +1,20 @@
-import { Component, proxy, onWillStart, useEffect } from "@odoo/owl";
+import { Component, proxy, onWillStart, useEffect, useProps } from "@odoo/owl";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 
 class S3FilestoreDashboard extends Component {
     static template = "s3_filestore.Dashboard";
-    static props = ["*"];
+    props = useProps();
 
     setup() {
         this.orm = useService("orm");
         this.notification = useService("notification");
         this.state = proxy({ data: null });
         onWillStart(() => this.load());
-        useEffect(
-            () => {
-                const timer = setInterval(() => this.load(), 5000);
-                return () => clearInterval(timer);
-            },
-            () => []
-        );
+        useEffect(() => {
+            const timer = setInterval(() => this.load(), 5000);
+            return () => clearInterval(timer);
+        });
     }
 
     async load() {
