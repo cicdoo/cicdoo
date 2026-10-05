@@ -2,7 +2,7 @@ import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { DefaultCommandItem } from "@web/core/commands/command_palette";
 
-const MIN_TERM_LENGTH = 2;
+export const MIN_TERM_LENGTH = 2;
 
 registry.category("command_categories").add("data_search", { namespace: "#" }, { sequence: 20 });
 

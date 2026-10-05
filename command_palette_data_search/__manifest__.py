@@ -1,6 +1,6 @@
 {
     "name": "Command Palette Data Search",
-    "version": "18.0.1.0.0",
+    "version": "18.0.1.1.0",
     "category": "Hidden/Tools",
     "summary": "Search records from the command palette with the # prefix",
     "license": "LGPL-3",
@@ -13,6 +13,9 @@
     "assets": {
         "web.assets_backend": [
             "command_palette_data_search/static/src/**/*",
+        ],
+        "web.assets_tests": [
+            "command_palette_data_search/static/tests/tours/*",
         ],
     },
     "installable": True,
