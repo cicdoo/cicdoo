@@ -5,6 +5,7 @@ import os
 import re
 import resource
 import sys
+import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -30,16 +31,24 @@ _logger = logging.getLogger(__name__)
 try:
     import boto3
     from boto3.s3.transfer import TransferConfig
+    from botocore.config import Config as BotoConfig
     from botocore.exceptions import ClientError
 except ImportError:
     boto3 = None
     TransferConfig = None
+    BotoConfig = None
 
     class ClientError(Exception):
         pass
     _logger.warning("boto3 is not installed, S3 filestore storage will not be available")
 
 S3_MARKER = 's3://'
+# Context key carrying a threading.Event; _sync_ids() stops before starting
+# the next attachment once it is set (a chunk that outlived its timeout).
+SYNC_CANCEL_KEY = 's3_sync_cancel'
+
+
+
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
 SYNC_BATCH_SIZE = 100
 # Defaults/ceiling for s3_filestore.read_concurrency (_get_read_concurrency()).
@@ -283,7 +292,20 @@ class IrAttachment(models.Model):
             aws_secret_access_key=secret_key or None,
             region_name=region or None,
         )
-        s3_resource = session.resource('s3', endpoint_url=endpoint_url or None)
+        def _int_param(name, default):
+            try:
+                value = int(icp.get_param('s3_filestore.' + name) or default)
+            except (TypeError, ValueError):
+                return default
+            return value if value > 0 else default
+
+        client_config = BotoConfig(
+            connect_timeout=_int_param('connect_timeout', 10),
+            read_timeout=_int_param('read_timeout', 60),
+            retries={'max_attempts': _int_param('max_retries', 5), 'mode': 'standard'},
+        )
+        s3_resource = session.resource(
+            's3', endpoint_url=endpoint_url or None, config=client_config)
         bucket = s3_resource.Bucket(bucket_name)
         self.env.cr.cache['s3_filestore_bucket'] = bucket
         return bucket
@@ -423,8 +445,13 @@ class IrAttachment(models.Model):
         if not _S3_KEY_RE.match(key[len(prefix):]):
             return self.browse()
 
+        # Restrict to public attachments: public_url is only ever emitted for
+        # public objects, so a legitimately-referenced public URL always
+        # resolves to a public row. Without this clause the sudo()+res_field
+        # bypass would resolve ANY attachment by its (content-addressed) key.
         return self.sudo().search(
             [('store_fname', '=', S3_MARKER + key),
+             ('public', '=', True),
              '|', ('res_field', '=', False), ('res_field', '!=', False)],
             limit=1)
 
@@ -732,7 +759,12 @@ class IrAttachment(models.Model):
         skipped = []
         attachments = env['ir.attachment'].with_context(
             **self._SYNC_CONTEXT, s3_defer_delete=True)
+        cancel = env.context.get(SYNC_CANCEL_KEY)
         for attach in attachments.browse(ids):
+            if cancel is not None and cancel.is_set():
+                _logger.warning("S3 filestore: sync chunk cancelled after its timeout; "
+                                "remaining attachments left pending")
+                break
             # browse(ids) scopes prefetch to the whole batch, and a singleton
             # iterated out of it inherits that scope rather than narrowing it.
             # The first field access below would then compute/fetch every
@@ -864,7 +896,10 @@ class IrAttachment(models.Model):
         and the row is released even when a worker never does.
         """
         icp = self.env['ir.config_parameter'].sudo()
-        return int(icp.get_param('s3_filestore.sync_chunk_timeout', '900') or '900')
+        try:
+            return int(icp.get_param('s3_filestore.sync_chunk_timeout', '900') or '900')
+        except ValueError:
+            return 900
 
     @api.model
     def _dispatch_sync_chunks(self, pending_ids, concurrency, worker):
@@ -883,13 +918,14 @@ class IrAttachment(models.Model):
         executor:`` block implies (its implicit shutdown(wait=True) has no
         timeout). A chunk that is still running past the deadline is
         abandoned for this run -- reported as failures so its ids stay
-        pending -- but its thread keeps running against its own connection
-        and still commits whatever it manages to finish; nothing here cancels
-        it.
+        pending and callers exclude them -- and its cancel event is set so it
+        stops before starting its next attachment.
         """
         chunks_by_slot = [(i, pending_ids[i::concurrency]) for i in range(concurrency)]
         chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
-        dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
+        cancel = threading.Event()
+        dbname, uid = self.env.cr.dbname, self.env.uid
+        context = dict(self.env.context, **{SYNC_CANCEL_KEY: cancel})
         executor = ThreadPoolExecutor(max_workers=len(chunks_by_slot))
         try:
             futures = [
@@ -899,6 +935,9 @@ class IrAttachment(models.Model):
             _done, not_done = concurrent.futures.wait(
                 [future for future, _slot, _chunk in futures],
                 timeout=self._get_sync_chunk_timeout())
+            if not_done:
+                # Timed-out workers stop before their next attachment.
+                cancel.set()
         finally:
             executor.shutdown(wait=False)
 
@@ -909,8 +948,8 @@ class IrAttachment(models.Model):
                 _logger.error(
                     "S3 filestore: sync slot %s did not finish within %ss; abandoning its "
                     "%d attachment(s) for this run so the cron job can return and release "
-                    "the ir_cron row lock. The slot's own thread and connection keep "
-                    "running in the background and will still commit whatever they finish.",
+                    "the ir_cron row lock. The slot is told to stop after the attachment it "
+                    "is on; its ids are excluded for the rest of this run.",
                     slot, self._get_sync_chunk_timeout(), len(chunk))
                 failures.extend((attach_id, "sync slot timed out") for attach_id in chunk)
                 continue
@@ -1480,22 +1519,35 @@ class IrAttachment(models.Model):
                     chunks_by_slot = [(i, batch[i::concurrency]) for i in range(concurrency)]
                     chunks_by_slot = [(i, c) for i, c in chunks_by_slot if c]
                     dbname, uid, context = self.env.cr.dbname, self.env.uid, self.env.context
-                    with ThreadPoolExecutor(max_workers=len(chunks_by_slot)) as executor:
+                    executor = ThreadPoolExecutor(max_workers=len(chunks_by_slot))
+                    try:
                         futures = [
                             (executor.submit(
                                 self._repair_chunk_worker,
                                 dbname, uid, context, chunk, mimetypes_by_key, slot), slot, chunk)
                             for slot, chunk in chunks_by_slot
                         ]
-                    # The with block's implicit shutdown(wait=True) already
-                    # resolved every future, so .exception() below never blocks.
+                        # Bounded wait: a hung boto3 call must not hold the cron row.
+                        _done, not_done = concurrent.futures.wait(
+                            [future for future, _slot, _chunk in futures],
+                            timeout=self._get_sync_chunk_timeout())
+                    finally:
+                        executor.shutdown(wait=False)
                     results = []
                     for future, slot, chunk in futures:
+                        if future in not_done:
+                            _logger.error(
+                                "S3 metadata repair worker %s did not finish within %ss; "
+                                "abandoning its %d key(s) for this pass",
+                                slot, self._get_sync_chunk_timeout(), len(chunk))
+                            results.append(
+                                (0, 0, 0, [(from_id, "repair slot timed out") for from_id, _fname in chunk]))
+                            continue
                         exc = future.exception()
                         if exc is None:
                             results.append(future.result())
                         else:
-                            _logger.exception(
+                            _logger.error(
                                 "S3 metadata repair worker %s failed", slot, exc_info=exc)
                             results.append(
                                 (0, 0, 0, [(from_id, repr(exc)) for from_id, _fname in chunk]))
@@ -2210,7 +2262,10 @@ class IrAttachment(models.Model):
         bucket = self._get_s3_bucket()
         try:
             body = bucket.Object(key).get()['Body']
-            return body.read(size) if size is not None else body.read()
+            try:
+                return body.read(size) if size is not None else body.read()
+            finally:
+                body.close()
         except ClientError:
             _logger.exception("Failed to read s3 key %s", key)
             raise
@@ -2368,16 +2423,32 @@ class IrAttachment(models.Model):
 
     @api.model
     def _delete_s3_object_if_unreferenced(self, fname):
-        """Delete the object behind ``fname`` unless a row still points at it."""
+        """Schedule deletion of the object behind ``fname`` for after commit.
+
+        Deleting inline would be irreversible while the transaction is not: a
+        rollback would leave the row pointing at a missing object. The check
+        is repeated on a fresh cursor once the transaction has committed, so
+        only committed references count.
+        """
         assert isinstance(self, IrAttachment)
+        dbname = self.env.cr.dbname
+        delete = type(self)._s3_postcommit_delete
+        self.env.cr.postcommit.add(lambda: delete(dbname, fname))
+
+    @staticmethod
+    def _s3_postcommit_delete(dbname, fname):
         key = fname[len(S3_MARKER):]
-        self.env.cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
-        if self.env.cr.fetchone()[0] == 0:
-            bucket = self._get_s3_bucket()
-            try:
-                bucket.Object(key).delete()
-            except ClientError:
-                _logger.info("_file_delete deleting s3 key %s", key, exc_info=True)
+        try:
+            with db_connect(dbname).cursor() as cr:
+                env = api.Environment(cr, api.SUPERUSER_ID, {})
+                cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
+                if cr.fetchone()[0] != 0:
+                    return
+                env['ir.attachment']._get_s3_bucket().Object(key).delete()
+        except Exception:
+            # The row change is already committed; a leftover object is an
+            # orphan the reconcile cron reports, not data loss.
+            _logger.warning("S3 filestore: could not delete s3 key %s after commit", key, exc_info=True)
 
     @api.model
     def _reclaim_old_s3_object(self, env, old_fname, attach):

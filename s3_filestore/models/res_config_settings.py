@@ -31,7 +31,7 @@ class ResConfigSettings(models.TransientModel):
         string="Secret Access Key", config_parameter='s3_filestore.secret_access_key', groups='base.group_system')
     s3_filestore_sync_concurrency = fields.Integer(
         string="Sync Concurrency", config_parameter='s3_filestore.sync_concurrency',
-        default=4, groups='base.group_system')
+        default=1, groups='base.group_system')
     s3_filestore_read_concurrency = fields.Integer(
         string="Read Concurrency", config_parameter='s3_filestore.read_concurrency',
         default=16, groups='base.group_system')

@@ -3,7 +3,7 @@
     'summary': "Store and sync attachments to Amazon S3 (or an S3-compatible bucket)",
     'author': "Barameg",
     'category': 'Technical',
-    'version': '18.0.6.1.0',
+    'version': '18.0.6.2.0',
     'license': 'LGPL-3',
     # web_editor for ir.qweb.field.image.load_remote_url/from_html, which
     # models/ir_qweb_fields.py overrides so an editor save resolves a CDN URL

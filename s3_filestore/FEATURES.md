@@ -221,6 +221,16 @@ wrong:
   distinguishing "already synced under someone else's upload" from
   "genuinely still pending its own upload".
 
+## Timeouts, retries and post-commit delete
+
+- boto3 resource uses `BotoConfig`: connect 10s, read 60s, standard retries (5 attempts); override with
+  `s3_filestore.connect_timeout`, `s3_filestore.read_timeout`, `s3_filestore.max_retries` (invalid/<=0 -> default).
+- `_delete_s3_object_if_unreferenced` only schedules a `cr.postcommit` callback; `_s3_postcommit_delete` re-checks
+  committed references on a fresh cursor, then deletes. A rollback cannot orphan a row.
+- `_file_read` closes the response body. Timed-out sync chunks get a cancel event (`SYNC_CANCEL_KEY`); the repair
+  pass waits with a bounded timeout.
+- `_find_by_s3_public_url` only resolves `public=True` attachments.
+
 ## Multipart upload
 
 A single `PutObject`/`UploadPart` call has a hard object-size ceiling (5
