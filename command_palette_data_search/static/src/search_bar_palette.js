@@ -46,15 +46,20 @@ patch(SearchBar.prototype, {
         }
     },
 
-    onSearchKeydown(ev) {
-        if (!ev.isComposing && ev.key === "Enter" && ev.target.value.startsWith("#")) {
-            const term = this._paletteTerm(ev.target.value);
-            ev.preventDefault();
-            if (term) {
-                this._openDataPalette(ev.target, term);
-            }
-            return;
+    onCompositionEnd(ev) {
+        const value = ev.target.value;
+        if (!value.startsWith("#")) {
+            return super.onCompositionEnd(...arguments);
         }
-        return super.onSearchKeydown(...arguments);
+        // '#' text is not a view filter: do not open the field autocompletion.
+        clearTimeout(this._paletteTimeout);
+        if (this.items.length) {
+            this.resetState();
+        }
+        const term = this._paletteTerm(value);
+        if (term) {
+            const input = ev.target;
+            this._paletteTimeout = setTimeout(() => this._openDataPalette(input, term), DEBOUNCE_DELAY);
+        }
     },
 });
