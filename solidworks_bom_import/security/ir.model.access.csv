@@ -1,3 +1,0 @@
-id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
-access_solidworks_import_batch_user,solidworks.import.batch user,model_solidworks_import_batch,mrp.group_mrp_user,1,1,1,1
-access_solidworks_import_line_user,solidworks.import.line user,model_solidworks_import_line,mrp.group_mrp_user,1,1,1,1
