@@ -186,6 +186,20 @@ class TestS3Filestore(TransactionCase):
         patcher = patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+        def fake_postcommit_delete(dbname, fname):
+            # Same refcount-then-delete as the real callback, on the test
+            # cursor (flushed first: the real one only runs after commit).
+            self.env.flush_all()
+            self.env.cr.execute("SELECT COUNT(*) FROM ir_attachment WHERE store_fname = %s", [fname])
+            if self.env.cr.fetchone()[0] == 0:
+                bucket.Object(fname[len('s3://'):]).delete()
+
+        deleter = patch.object(
+            type(self.env['ir.attachment']), '_s3_postcommit_delete',
+            staticmethod(fake_postcommit_delete))
+        deleter.start()
+        self.addCleanup(deleter.stop)
         return bucket, store
 
     def test_get_pending_s3_domain_ignores_a_stale_file_size(self):
@@ -366,10 +380,76 @@ class TestS3Filestore(TransactionCase):
         self.assertIn(key, store)
 
         att1.unlink()
+        self.env.cr.postcommit.run()
         self.assertIn(key, store)
 
         att2.unlink()
+        # Nothing is deleted before commit; the callback does it afterwards.
+        self.assertIn(key, store)
+        self.env.cr.postcommit.run()
         self.assertNotIn(key, store)
+
+    def test_file_delete_is_not_run_after_rollback(self):
+        bucket, store = self._patch_bucket()
+        att = self.env['ir.attachment'].create({'name': 'a', 'raw': b'rollback content'})
+        key = att.store_fname[len('s3://'):]
+        att.unlink()
+        self.env.cr.postcommit.clear()  # what a rollback does
+        self.env.cr.postcommit.run()
+        self.assertIn(key, store)
+
+    def test_settings_default_sync_concurrency_matches_runtime_default(self):
+        field = self.env['res.config.settings']._fields['s3_filestore_sync_concurrency']
+        self.assertEqual(field.default(self.env['res.config.settings']), 1)
+
+    def test_get_s3_bucket_passes_timeouts_and_retries(self):
+        self.icp.set_param('s3_filestore.read_timeout', 'not-a-number')
+        self.icp.set_param('s3_filestore.max_retries', '3')
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.boto3') as mock_boto3, \
+                patch('odoo.addons.s3_filestore.models.ir_attachment.BotoConfig') as mock_config:
+            self.env['ir.attachment']._get_s3_bucket()
+        mock_config.assert_called_once_with(
+            connect_timeout=10, read_timeout=60,
+            retries={'max_attempts': 3, 'mode': 'standard'})
+        resource = mock_boto3.session.Session.return_value.resource
+        self.assertIs(resource.call_args.kwargs['config'], mock_config.return_value)
+
+    def test_file_read_closes_the_body(self):
+        body = MagicMock()
+        body.read.return_value = b'ab'
+        bucket = MagicMock()
+        bucket.Object.return_value.get.return_value = {'Body': body}
+        with patch.object(type(self.env['ir.attachment']), '_get_s3_bucket', return_value=bucket):
+            self.assertEqual(self.env['ir.attachment']._file_read('s3://ab/abcd', size=2), b'ab')
+            body.close.assert_called_once()
+            body.read.side_effect = OSError('boom')
+            with self.assertRaises(OSError):
+                self.env['ir.attachment']._file_read('s3://ab/abcd')
+            self.assertEqual(body.close.call_count, 2)
+
+    def test_dispatch_sync_chunks_sets_cancel_flag_on_timeout(self):
+        self.icp.set_param('s3_filestore.sync_chunk_timeout', '0')
+        seen = []
+
+        def worker(dbname, uid, context, ids, slot):
+            seen.append(context['s3_sync_cancel'])
+            return [], []
+
+        class HangingExecutor:
+            def __init__(self, max_workers=None):
+                pass
+
+            def submit(self, fn, *args, **kwargs):
+                fn(*args, **kwargs)
+                return Future()
+
+            def shutdown(self, wait=True, **kwargs):
+                pass
+
+        with patch('odoo.addons.s3_filestore.models.ir_attachment.ThreadPoolExecutor', HangingExecutor):
+            failures, _skipped = self.env['ir.attachment']._dispatch_sync_chunks([1, 2], 2, worker)
+        self.assertEqual(sorted(i for i, _ in failures), [1, 2])
+        self.assertTrue(all(event.is_set() for event in seen))
 
     def test_missing_bucket_config_raises_user_error(self):
         self.icp.set_param('s3_filestore.bucket_name', '')
@@ -1117,6 +1197,7 @@ class TestS3Filestore(TransactionCase):
         attach.invalidate_recordset()
         self.assertFalse(attach.store_fname.startswith('s3://'))
         self.assertEqual(attach.raw, b'on s3 content')
+        self.env.cr.postcommit.run()
         self.assertNotIn(key, store)
         self.assertEqual(self.icp.get_param('s3_filestore.sync_back_state'), 'done')
 
@@ -1426,6 +1507,7 @@ class TestS3Filestore(TransactionCase):
         # object, or holding the delete back would just leak every object.
         att_good.invalidate_recordset()
         self.assertFalse(att_good.store_fname.startswith('s3://'))
+        self.env.cr.postcommit.run()
         self.assertNotIn(good_key, store)
 
     def test_sync_batch_to_s3_stops_when_nothing_moved(self):
@@ -2452,6 +2534,9 @@ class TestS3Filestore(TransactionCase):
             def __init__(self, max_workers=None):
                 pass
 
+            def shutdown(self, wait=True, **kwargs):
+                pass
+
             def __enter__(self):
                 return self
 
@@ -2459,8 +2544,7 @@ class TestS3Filestore(TransactionCase):
                 return False
 
             def submit(self, fn, *args):
-                value = fn(*args)
-                return SimpleNamespace(result=lambda: value, exception=lambda: None)
+                return _SettledFuture(fn, args, {})
 
         Attachment = type(self.env['ir.attachment'])
         calls = []
@@ -2630,6 +2714,9 @@ class TestS3Filestore(TransactionCase):
             def __init__(self, max_workers=None):
                 pass
 
+            def shutdown(self, wait=True, **kwargs):
+                pass
+
             def __enter__(self):
                 return self
 
@@ -2637,12 +2724,7 @@ class TestS3Filestore(TransactionCase):
                 return False
 
             def submit(self, fn, *args):
-                try:
-                    value = fn(*args)
-                except Exception as e:
-                    captured = e
-                    return SimpleNamespace(exception=lambda: captured, result=lambda: None)
-                return SimpleNamespace(exception=lambda: None, result=lambda: value)
+                return _SettledFuture(fn, args, {})
 
         with patch.object(Attachment, '_get_repair_batch', side_effect=[batch, []]), \
                 patch.object(Attachment, '_repair_chunk_worker', autospec=True, side_effect=fake_worker), \
