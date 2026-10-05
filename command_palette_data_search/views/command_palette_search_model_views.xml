@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="command_palette_search_model_view_list" model="ir.ui.view">
+        <field name="name">command.palette.search.model.list</field>
+        <field name="model">command.palette.search.model</field>
+        <field name="arch" type="xml">
+            <list editable="bottom">
+                <field name="sequence" widget="handle"/>
+                <field name="model_id"/>
+                <field name="limit"/>
+                <field name="icon"/>
+                <field name="active" widget="boolean_toggle"/>
+            </list>
+        </field>
+    </record>
+    <record id="command_palette_search_model_action" model="ir.actions.act_window">
+        <field name="name">Command Palette Search Models</field>
+        <field name="res_model">command.palette.search.model</field>
+        <field name="view_mode">list</field>
+    </record>
+    <menuitem id="command_palette_search_model_menu"
+              name="Command Palette Search"
+              parent="base.menu_custom"
+              action="command_palette_search_model_action"
+              groups="base.group_system"/>
+</odoo>
