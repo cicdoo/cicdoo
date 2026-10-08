@@ -1,5 +1,0 @@
-id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
-access_automechanika_scraper_run_user,automechanika.scraper.run user,model_automechanika_scraper_run,base.group_user,1,0,0,0
-access_automechanika_scraper_run_admin,automechanika.scraper.run admin,model_automechanika_scraper_run,base.group_system,1,1,1,1
-access_automechanika_exhibitor_user,automechanika.exhibitor user,model_automechanika_exhibitor,base.group_user,1,0,0,0
-access_automechanika_exhibitor_admin,automechanika.exhibitor admin,model_automechanika_exhibitor,base.group_system,1,1,1,1
