@@ -25,6 +25,8 @@ USER_AGENT = "Mozilla/5.0 (compatible; OdooAutomechanikaScraper/1.0)"
 TIMEOUT = 30
 RETRIES = 3
 DELAY = 1.0
+# Seconds a cron tick may spend on one run before re-queueing it (limit_time_real_cron is 1800).
+TIME_BUDGET = 1200
 
 
 class AutomechanikaScraperRun(models.Model):
@@ -36,13 +38,15 @@ class AutomechanikaScraperRun(models.Model):
     entry_url = fields.Char(required=True, default=DEFAULT_ENTRY_URL)
     api_key = fields.Char(help="Optional override. When empty the public key is read from the site's main.js.")
     state = fields.Selection(
-        [('draft', "Draft"), ('running', "Running"), ('done', "Done"), ('failed', "Failed")],
+        [('draft', "Draft"), ('queued', "Queued"), ('running', "Running"), ('done', "Done"), ('failed', "Failed")],
         default='draft', required=True, readonly=True)
     page_size = fields.Integer(default=30)
     max_pages = fields.Integer(help="Limit the number of list pages fetched (0 = all).")
     total_hits = fields.Integer(readonly=True)
     scraped_count = fields.Integer(readonly=True)
     failed_count = fields.Integer(readonly=True)
+    next_page = fields.Integer(readonly=True, copy=False, help="Page to resume from (0 = start from the entry URL page).")
+    last_activity = fields.Datetime(readonly=True, copy=False)
     log = fields.Text(readonly=True)
     exhibitor_ids = fields.One2many('automechanika.exhibitor', 'run_id', string="Exhibitors")
     exhibitor_count = fields.Integer(compute='_compute_exhibitor_count')
@@ -205,14 +209,27 @@ class AutomechanikaScraperRun(models.Model):
         _logger.warning("Automechanika run %s failed: %s", self.id, message)
 
     def action_run(self):
-        for run in self:
-            run._run_one()
-        return True
+        runs = self.filtered(lambda r: r.state in ('draft', 'failed', 'done'))
+        if runs:
+            runs.write({'state': 'queued', 'log': False, 'total_hits': 0, 'scraped_count': 0,
+                        'failed_count': 0, 'next_page': 0, 'last_activity': False})
+            self.env.ref('automechanika_scraper.ir_cron_automechanika_scraper_run')._trigger()
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': "Automechanika Scraper",
+                'message': "Scrape queued, running in background",
+                'type': 'success',
+                'sticky': False,
+            },
+        }
 
     def _run_one(self):
+        """Cron-side worker: resumable, commits after every page."""
         self.ensure_one()
-        self.write({'state': 'running', 'log': False, 'total_hits': 0,
-                    'scraped_count': 0, 'failed_count': 0})
+        started = time.monotonic()
+        self.write({'state': 'running', 'log': False})
         self.env.cr.commit()
         Exhibitor = self.env['automechanika.exhibitor']
         try:
@@ -220,8 +237,9 @@ class AutomechanikaScraperRun(models.Model):
             filters = self._parse_entry_url()
             event_id, js_url = self._load_page_config(session)
             api_key = self._get_api_key(session, js_url)
-            page = filters['page']
-            first_page, scraped, failed, total = page, 0, 0, 0
+            first_page = filters['page']
+            page = self.next_page or first_page
+            scraped, failed, total = self.scraped_count, self.failed_count, self.total_hits
             while True:
                 hits, total = self._fetch_list_page(session, api_key, event_id, filters, page)
                 if not hits:
@@ -246,13 +264,19 @@ class AutomechanikaScraperRun(models.Model):
                         existing.write(vals)
                     else:
                         Exhibitor.create(vals)
-                self.write({'total_hits': total, 'scraped_count': scraped, 'failed_count': failed})
+                self.write({'total_hits': total, 'scraped_count': scraped, 'failed_count': failed,
+                            'next_page': page + 1, 'last_activity': fields.Datetime.now()})
                 self.env.cr.commit()
                 if page * filters['pagesize'] >= total:
                     break
                 if self.max_pages and page - first_page + 1 >= self.max_pages:
                     break
                 page += 1
+                if time.monotonic() - started > TIME_BUDGET:
+                    self.write({'state': 'queued'})
+                    self.env.cr.commit()
+                    self.env.ref('automechanika_scraper.ir_cron_automechanika_scraper_run')._trigger()
+                    return
                 time.sleep(DELAY)
             self.write({'state': 'done', 'total_hits': total,
                         'log': "Scraped %s exhibitors, %s failed (of %s hits)." % (scraped, failed, total)})
@@ -262,7 +286,19 @@ class AutomechanikaScraperRun(models.Model):
 
     @api.model
     def action_run_cron(self):
-        self.search([('state', '=', 'draft')]).action_run()
+        # The cron is single-flight: a run still 'running' here belongs to a crashed worker.
+        stale = self.search([('state', '=', 'running')])
+        if stale:
+            stale.write({'state': 'queued'})
+            self.env.cr.commit()
+        for run_id in self.search([('state', '=', 'queued')], order='id').ids:
+            self.env.cr.execute(
+                "SELECT id FROM automechanika_scraper_run WHERE id = %s AND state = 'queued' "
+                "FOR UPDATE SKIP LOCKED", [run_id])
+            if not self.env.cr.fetchone():
+                continue
+            self.env.invalidate_all()
+            self.browse(run_id)._run_one()
 
     def action_view_exhibitors(self):
         self.ensure_one()
@@ -275,4 +311,4 @@ class AutomechanikaScraperRun(models.Model):
         }
 
     def action_reset(self):
-        self.write({'state': 'draft'})
+        self.write({'state': 'draft', 'next_page': 0, 'log': False})

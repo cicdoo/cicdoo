@@ -4,7 +4,7 @@
         <field name="name">automechanika.scraper.run.list</field>
         <field name="model">automechanika.scraper.run</field>
         <field name="arch" type="xml">
-            <list>
+            <list decoration-info="state == 'queued'" decoration-warning="state == 'running'">
                 <field name="name"/>
                 <field name="entry_url"/>
                 <field name="state"/>
@@ -20,11 +20,11 @@
         <field name="arch" type="xml">
             <form>
                 <header>
-                    <button name="action_run" type="object" string="Run" class="btn-primary"
-                            invisible="state == 'running'"/>
+                    <button name="action_run" type="object" string="Run in Background" class="btn-primary"
+                            invisible="state not in ('draft', 'done', 'failed')"/>
                     <button name="action_reset" type="object" string="Reset to Draft"
                             invisible="state in ('draft', 'running')"/>
-                    <field name="state" widget="statusbar"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,queued,running,done"/>
                 </header>
                 <sheet>
                     <div class="oe_button_box" name="button_box">
@@ -45,6 +45,8 @@
                             <field name="total_hits"/>
                             <field name="scraped_count"/>
                             <field name="failed_count"/>
+                            <field name="next_page"/>
+                            <field name="last_activity"/>
                         </group>
                     </group>
                     <field name="log" placeholder="Log"/>

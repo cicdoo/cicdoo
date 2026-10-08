@@ -6,12 +6,12 @@
         </record>
     </data>
     <record id="ir_cron_automechanika_scraper_run" model="ir.cron">
-        <field name="name">Automechanika Scraper: Run Draft Runs</field>
+        <field name="name">Automechanika Scraper: Process Queued Runs</field>
         <field name="model_id" ref="model_automechanika_scraper_run"/>
         <field name="state">code</field>
         <field name="code">model.action_run_cron()</field>
         <field name="interval_number">1</field>
-        <field name="interval_type">days</field>
-        <field name="active">False</field>
+        <field name="interval_type">hours</field>
+        <field name="active">True</field>
     </record>
 </odoo>

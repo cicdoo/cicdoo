@@ -9,7 +9,7 @@ stored in their own model and upserted by their rewrite id.
     """,
     'author': "Barameg",
     'category': 'Tools',
-    'version': '18.0.1.0.0',
+    'version': '18.0.1.1.0',
     'license': 'LGPL-3',
     'depends': ['base'],
     'external_dependencies': {
