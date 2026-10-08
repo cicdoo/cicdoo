@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_automechanika_scraper_root" name="Automechanika Scraper" sequence="101"/>
+    <menuitem id="menu_automechanika_scraper_run" name="Runs"
+              parent="menu_automechanika_scraper_root"
+              action="action_automechanika_scraper_run" sequence="10"/>
+    <menuitem id="menu_automechanika_exhibitor" name="Exhibitors"
+              parent="menu_automechanika_scraper_root"
+              action="action_automechanika_exhibitor" sequence="20"/>
+</odoo>
