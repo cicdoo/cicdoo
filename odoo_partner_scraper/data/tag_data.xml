@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="tag_industry_0" model="odoo.partner.scrap.tag">
+        <field name="name">Wholesale / Retail</field>
+        <field name="kind">industry</field>
+        <field name="keywords">wholesale,retail,shop,store,distribution</field>
+    </record>
+    <record id="tag_industry_1" model="odoo.partner.scrap.tag">
+        <field name="name">Manufacturing / Maintenance</field>
+        <field name="kind">industry</field>
+        <field name="keywords">manufactur,production,factory,maintenance</field>
+    </record>
+    <record id="tag_industry_2" model="odoo.partner.scrap.tag">
+        <field name="name">Food / Hospitality / Tourism / Beverage</field>
+        <field name="kind">industry</field>
+        <field name="keywords">food,hospitality,restaurant,hotel,tourism,beverage</field>
+    </record>
+    <record id="tag_industry_3" model="odoo.partner.scrap.tag">
+        <field name="name">Transportation / Logistics</field>
+        <field name="kind">industry</field>
+        <field name="keywords">transport,logistic,shipping,fleet</field>
+    </record>
+    <record id="tag_industry_4" model="odoo.partner.scrap.tag">
+        <field name="name">Construction &amp; Renovation</field>
+        <field name="kind">industry</field>
+        <field name="keywords">construction,renovation,building</field>
+    </record>
+    <record id="tag_industry_5" model="odoo.partner.scrap.tag">
+        <field name="name">Utilities / Energy / Water supply</field>
+        <field name="kind">industry</field>
+        <field name="keywords">utilities,energy,water supply,solar</field>
+    </record>
+    <record id="tag_industry_6" model="odoo.partner.scrap.tag">
+        <field name="name">IT / Communication / Marketing</field>
+        <field name="kind">industry</field>
+        <field name="keywords">it / communication,telecom,marketing,communication</field>
+    </record>
+    <record id="tag_industry_7" model="odoo.partner.scrap.tag">
+        <field name="name">Health / Social Welfare / Pharmaceutical</field>
+        <field name="kind">industry</field>
+        <field name="keywords">health,pharmaceutical,medical,social welfare</field>
+    </record>
+    <record id="tag_industry_8" model="odoo.partner.scrap.tag">
+        <field name="name">Real Estate</field>
+        <field name="kind">industry</field>
+        <field name="keywords">real estate,property</field>
+    </record>
+    <record id="tag_industry_9" model="odoo.partner.scrap.tag">
+        <field name="name">Finance / Legal / Insurance</field>
+        <field name="kind">industry</field>
+        <field name="keywords">finance,legal,insurance,bank</field>
+    </record>
+    <record id="tag_industry_10" model="odoo.partner.scrap.tag">
+        <field name="name">Education</field>
+        <field name="kind">industry</field>
+        <field name="keywords">education,school,university,training</field>
+    </record>
+    <record id="tag_industry_11" model="odoo.partner.scrap.tag">
+        <field name="name">Agriculture</field>
+        <field name="kind">industry</field>
+        <field name="keywords">agricultur,farm</field>
+    </record>
+    <record id="tag_industry_12" model="odoo.partner.scrap.tag">
+        <field name="name">E-commerce</field>
+        <field name="kind">industry</field>
+        <field name="keywords">e-commerce,ecommerce,online shop,webshop</field>
+    </record>
+    <record id="tag_service_0" model="odoo.partner.scrap.tag">
+        <field name="name">Implementation</field>
+        <field name="kind">service</field>
+        <field name="keywords">implement,deployment,go-live</field>
+    </record>
+    <record id="tag_service_1" model="odoo.partner.scrap.tag">
+        <field name="name">Customization</field>
+        <field name="kind">service</field>
+        <field name="keywords">customi,development,custom module</field>
+    </record>
+    <record id="tag_service_2" model="odoo.partner.scrap.tag">
+        <field name="name">Training</field>
+        <field name="kind">service</field>
+        <field name="keywords">training,coaching</field>
+    </record>
+    <record id="tag_service_3" model="odoo.partner.scrap.tag">
+        <field name="name">Support / Maintenance</field>
+        <field name="kind">service</field>
+        <field name="keywords">support,maintenance,hotline</field>
+    </record>
+    <record id="tag_service_4" model="odoo.partner.scrap.tag">
+        <field name="name">Migration</field>
+        <field name="kind">service</field>
+        <field name="keywords">migration,migrate,upgrade</field>
+    </record>
+    <record id="tag_service_5" model="odoo.partner.scrap.tag">
+        <field name="name">Consulting</field>
+        <field name="kind">service</field>
+        <field name="keywords">consult,advisory</field>
+    </record>
+    <record id="tag_service_6" model="odoo.partner.scrap.tag">
+        <field name="name">Hosting</field>
+        <field name="kind">service</field>
+        <field name="keywords">hosting,cloud,infrastructure</field>
+    </record>
+    <record id="tag_service_7" model="odoo.partner.scrap.tag">
+        <field name="name">Integration</field>
+        <field name="kind">service</field>
+        <field name="keywords">integration,connector,api</field>
+    </record>
+    <record id="tag_service_8" model="odoo.partner.scrap.tag">
+        <field name="name">Accounting</field>
+        <field name="kind">service</field>
+        <field name="keywords">accounting,bookkeeping,fiscal</field>
+    </record>
+    <record id="tag_service_9" model="odoo.partner.scrap.tag">
+        <field name="name">Website / E-commerce</field>
+        <field name="kind">service</field>
+        <field name="keywords">website,web design,e-commerce</field>
+    </record>
+    <record id="tag_category_0" model="odoo.partner.scrap.tag">
+        <field name="name">Odoo Studio / Low-code</field>
+        <field name="kind">category</field>
+        <field name="keywords">studio,low-code</field>
+    </record>
+    <record id="tag_category_1" model="odoo.partner.scrap.tag">
+        <field name="name">Localization</field>
+        <field name="kind">category</field>
+        <field name="keywords">locali,country-specific</field>
+    </record>
+    <record id="tag_category_2" model="odoo.partner.scrap.tag">
+        <field name="name">Multi-company</field>
+        <field name="kind">category</field>
+        <field name="keywords">multi-company,multicompany</field>
+    </record>
+    <record id="tag_category_3" model="odoo.partner.scrap.tag">
+        <field name="name">Manufacturing (MRP)</field>
+        <field name="kind">category</field>
+        <field name="keywords">mrp,manufacturing</field>
+    </record>
+    <record id="tag_category_4" model="odoo.partner.scrap.tag">
+        <field name="name">Point of Sale</field>
+        <field name="kind">category</field>
+        <field name="keywords">point of sale,pos</field>
+    </record>
+    <record id="tag_category_5" model="odoo.partner.scrap.tag">
+        <field name="name">HR / Payroll</field>
+        <field name="kind">category</field>
+        <field name="keywords">payroll,human resources,hr </field>
+    </record>
+</odoo>

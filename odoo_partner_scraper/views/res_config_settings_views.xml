@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.odoo_partner_scraper</field>
+        <field name="model">res.config.settings</field>
+        <field name="priority" eval="90"/>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <app data-string="Partner Scraper" string="Partner Scraper" name="odoo_partner_scraper"
+                     groups="odoo_partner_scraper.group_partner_scraper_manager">
+                    <block title="Odoo Partner Scraper">
+                        <setting string="Entry URL" help="First page of the partner directory">
+                            <field name="partner_scraper_url"/>
+                        </setting>
+                        <setting string="Politeness" help="Delay between HTTP requests and cap of list pages per run">
+                            <field name="partner_scraper_delay"/>
+                            <field name="partner_scraper_max_pages"/>
+                        </setting>
+                        <setting string="Lead defaults" help="Applied when converting scraped partners to leads">
+                            <field name="partner_scraper_team_id"/>
+                            <field name="partner_scraper_source_id"/>
+                        </setting>
+                    </block>
+                </app>
+            </xpath>
+        </field>
+    </record>
+</odoo>

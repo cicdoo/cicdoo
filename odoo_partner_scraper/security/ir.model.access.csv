@@ -1,0 +1,7 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_odoo_partner_scrap_user,odoo.partner.scrap user,model_odoo_partner_scrap,sales_team.group_sale_salesman,1,0,0,0
+access_odoo_partner_scrap_manager,odoo.partner.scrap manager,model_odoo_partner_scrap,group_partner_scraper_manager,1,1,1,1
+access_odoo_partner_scrap_tag_user,odoo.partner.scrap.tag user,model_odoo_partner_scrap_tag,sales_team.group_sale_salesman,1,0,0,0
+access_odoo_partner_scrap_tag_manager,odoo.partner.scrap.tag manager,model_odoo_partner_scrap_tag,group_partner_scraper_manager,1,1,1,1
+access_odoo_partner_scrap_job_manager,odoo.partner.scrap.job manager,model_odoo_partner_scrap_job,group_partner_scraper_manager,1,1,1,1
+access_scrap_convert_lead_manager,odoo.partner.scrap.convert.lead manager,model_odoo_partner_scrap_convert_lead,group_partner_scraper_manager,1,1,1,1

@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="odoo_partner_scrap_job_view_list" model="ir.ui.view">
+        <field name="name">odoo.partner.scrap.job.list</field>
+        <field name="model">odoo.partner.scrap.job</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="name"/>
+                <field name="started_at"/>
+                <field name="finished_at"/>
+                <field name="next_page"/>
+                <field name="pending_count"/>
+                <field name="created_count"/>
+                <field name="updated_count"/>
+                <field name="failed_count"/>
+                <field name="state" widget="badge"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="odoo_partner_scrap_job_view_form" model="ir.ui.view">
+        <field name="name">odoo.partner.scrap.job.form</field>
+        <field name="model">odoo.partner.scrap.job</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_resume" type="object" string="Resume" invisible="state != 'failed'"/>
+                    <button name="action_cancel" type="object" string="Cancel" invisible="state not in ('draft', 'running')"/>
+                    <field name="state" widget="statusbar"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="entry_url"/>
+                            <field name="max_pages"/>
+                            <field name="next_page"/>
+                            <field name="total_pages"/>
+                            <field name="list_done"/>
+                            <field name="pending_count"/>
+                        </group>
+                        <group>
+                            <field name="created_count"/>
+                            <field name="updated_count"/>
+                            <field name="failed_count"/>
+                            <field name="started_at"/>
+                            <field name="finished_at"/>
+                        </group>
+                    </group>
+                    <field name="log"/>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="odoo_partner_scrap_job_action" model="ir.actions.act_window">
+        <field name="name">Scrape Runs</field>
+        <field name="res_model">odoo.partner.scrap.job</field>
+        <field name="view_mode">list,form</field>
+    </record>
+
+    <record id="action_scrape_now" model="ir.actions.server">
+        <field name="name">Scrape Now</field>
+        <field name="model_id" ref="model_odoo_partner_scrap_job"/>
+        <field name="state">code</field>
+        <field name="code">action = model.action_scrape_now()</field>
+    </record>
+</odoo>

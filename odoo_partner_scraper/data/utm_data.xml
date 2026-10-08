@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="utm_source_odoo_partners" model="utm.source">
+        <field name="name">Odoo Partners Directory</field>
+    </record>
+</odoo>
