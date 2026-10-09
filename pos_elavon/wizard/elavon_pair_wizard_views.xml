@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="elavon_pair_wizard_view_form" model="ir.ui.view">
+        <field name="name">elavon.pair.wizard.form</field>
+        <field name="model">elavon.pair.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Pair Elavon device">
+                <group>
+                    <field name="payment_method_id" invisible="1"/>
+                    <field name="pairing_code"/>
+                    <field name="device_friendly_name"/>
+                </group>
+                <footer>
+                    <button string="Pair" type="object" name="action_pair" class="btn-primary"/>
+                    <button string="Cancel" special="cancel"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>

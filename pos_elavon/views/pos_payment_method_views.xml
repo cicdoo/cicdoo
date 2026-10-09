@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="pos_payment_method_view_form_inherit_pos_elavon" model="ir.ui.view">
+        <field name="name">pos.payment.method.form.inherit.pos.elavon</field>
+        <field name="model">pos.payment.method</field>
+        <field name="inherit_id" ref="point_of_sale.pos_payment_method_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='use_payment_terminal']" position="after">
+                <field name="elavon_client_id" invisible="use_payment_terminal != 'elavon'" required="use_payment_terminal == 'elavon'" groups="point_of_sale.group_pos_manager"/>
+                <field name="elavon_client_secret" invisible="use_payment_terminal != 'elavon'" required="use_payment_terminal == 'elavon'" password="True" groups="point_of_sale.group_pos_manager"/>
+                <field name="elavon_test_mode" invisible="use_payment_terminal != 'elavon'"/>
+                <field name="elavon_chain" invisible="use_payment_terminal != 'elavon'" required="use_payment_terminal == 'elavon'"/>
+                <field name="elavon_location" invisible="use_payment_terminal != 'elavon'" required="use_payment_terminal == 'elavon'"/>
+                <field name="elavon_terminal" invisible="use_payment_terminal != 'elavon'" required="use_payment_terminal == 'elavon'"/>
+                <field name="elavon_device_id" invisible="use_payment_terminal != 'elavon'" readonly="1"/>
+                <field name="elavon_device_name" invisible="use_payment_terminal != 'elavon'" readonly="1"/>
+                <div colspan="2" invisible="use_payment_terminal != 'elavon' or not id" groups="point_of_sale.group_pos_manager">
+                    <button string="Pair device" type="object" name="action_elavon_pair_device" class="btn-secondary me-2"/>
+                    <button string="Healthcheck" type="object" name="action_elavon_healthcheck" class="btn-secondary" invisible="not elavon_device_id"/>
+                </div>
+            </xpath>
+        </field>
+    </record>
+</odoo>
