@@ -9,7 +9,8 @@ Interface (CPI, API V2) and Elavon PIN pads running Simplify.
 2. Open the PIN-pad outbound firewall to `uat.sa.hpi.elavonaws.com:6000` (test) /
    `simplify.elavongateway.com:6000` (production). Odoo needs HTTPS access to
    `uat.pos.hpi.elavonaws.com` / `devices.elavongateway.com`.
-3. POS > Configuration > Payment Methods: type *Terminal*, "Integrate with" Elavon,
+3. Settings > Point of Sale > Payment Terminals > Elavon > **Payment method** (or POS >
+   Configuration > Payment Methods): type *Terminal*, "Integrate with" Elavon,
    fill credentials and identifiers, save, then **Pair device** with the 6-character
    code shown on the PIN pad (valid 5 minutes). **Healthcheck** verifies the link.
 4. One payment method = one PIN pad. Create one method per device.

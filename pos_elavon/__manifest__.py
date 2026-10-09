@@ -23,6 +23,7 @@ Simplify) through the Elavon Cloud Payments Interface (CPI) REST API.
         'data/ir_sequence_data.xml',
         'views/pos_payment_method_views.xml',
         'views/pos_payment_views.xml',
+        'views/res_config_settings_views.xml',
         'wizard/elavon_pair_wizard_views.xml',
     ],
     'assets': {

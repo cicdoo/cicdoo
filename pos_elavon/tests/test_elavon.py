@@ -157,3 +157,12 @@ class TestElavon(TransactionCase):
         bad = self.env['elavon.pair.wizard'].create({'payment_method_id': self.method.id, 'pairing_code': 'x'})
         with self.assertRaises(UserError):
             bad.action_pair()
+
+    def test_settings_row_and_shortcut(self):
+        view = self.env['res.config.settings'].get_view(
+            self.env.ref('point_of_sale.res_config_settings_view_form').id)
+        self.assertIn('pos_elavon_setting', view['arch'])
+        action = self.env['res.config.settings'].with_context(
+            selection='elavon', provider_name='Elavon').open_payment_method_form()
+        self.assertEqual(action['context']['default_use_payment_terminal'], 'elavon')
+        self.assertEqual(action['context']['default_payment_method_type'], 'terminal')
