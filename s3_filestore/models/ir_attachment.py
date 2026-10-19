@@ -202,6 +202,8 @@ class S3RedirectStream(Stream):
         # Always 302, never core's 301: a permanent redirect with no
         # Cache-Control is worse than the over-caching being fixed here.
         res = request.redirect(self.url, code=302, local=False)
+        # _to_http_stream() answers script fetch() differently from <img>.
+        res.headers.add('Vary', 'Sec-Fetch-Mode')
         cc = res.cache_control
         if max_age and max_age > 0:
             cc.max_age = max_age
@@ -218,6 +220,16 @@ class S3RedirectStream(Stream):
             cc.max_age = 0
             if not self.public:
                 cc.private = True
+        return res
+
+
+class S3DataStream(Stream):
+    """Data stream whose response varies on ``Sec-Fetch-Mode``, so a cache
+    never replays it to (or a redirect from) the other kind of request."""
+
+    def get_response(self, *args, **kwargs):
+        res = super().get_response(*args, **kwargs)
+        res.headers.add('Vary', 'Sec-Fetch-Mode')
         return res
 
 
@@ -2504,7 +2516,7 @@ class IrAttachment(models.Model):
             bin_data = self._file_read(self.store_fname)
         except ClientError:
             raise NotFound()
-        stream = Stream(
+        stream = S3DataStream(
             mimetype=self.mimetype,
             download_name=self.name,
             etag=self.checksum,
@@ -2539,6 +2551,17 @@ class IrAttachment(models.Model):
             # which cannot read SVG; the failed read is then persisted as an
             # empty field, which core serves as placeholder.png. One redundant
             # GET is the cheaper half of that trade.
+            return self._s3_data_stream()
+
+        if (
+            request
+            and (self.mimetype or '').startswith('image/')
+            and request.httprequest.environ.get('HTTP_SEC_FETCH_MODE') == 'cors'
+        ):
+            # Script fetch() (e.g. the website editor reading pixels) must be
+            # same-origin: a redirect to the S3/R2 host needs CORS, and a copy
+            # cached from a plain <img> load has none, so the editor fell back
+            # to its placeholder image. <img> sends no-cors and still redirects.
             return self._s3_data_stream()
 
         if (

@@ -626,7 +626,7 @@ class TestS3Filestore(TransactionCase):
         return buf.getvalue()
 
     @contextmanager
-    def _mock_request(self, path='/web/image/1'):
+    def _mock_request(self, path='/web/image/1', fetch_mode=None):
         """Push a minimal request onto the real stack.
 
         ``odoo.http.request`` is a LocalStack proxy, so pushing is the only
@@ -634,7 +634,8 @@ class TestS3Filestore(TransactionCase):
         The environ has to be a real WSGI one: core's data-stream path calls
         werkzeug's ``send_file()``, which builds a conditional response from it.
         """
-        environ = EnvironBuilder(path=path).get_environ()
+        headers = {'Sec-Fetch-Mode': fetch_mode} if fetch_mode else {}
+        environ = EnvironBuilder(path=path, headers=headers).get_environ()
         dbname = self.env.cr.dbname
 
         class FakeRequest:
@@ -786,6 +787,36 @@ class TestS3Filestore(TransactionCase):
         stream = attach.with_context(s3_filestore_force_local=True)._to_http_stream()
         self.assertEqual(stream.type, 'data')
         self.assertEqual(stream.data, SVG_BYTES)
+
+    def test_cors_fetch_of_image_is_streamed_not_redirected(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        with self._mock_request(fetch_mode='cors'):
+            stream = attach._to_http_stream()
+            res = stream.get_response()
+        self.assertEqual(stream.type, 'data')
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('Sec-Fetch-Mode', res.headers['Vary'])
+
+    def test_no_cors_or_missing_fetch_mode_still_redirects(self):
+        self._patch_bucket()
+        attach = self._public_image()
+        for mode in ('no-cors', None):
+            with self._mock_request(fetch_mode=mode):
+                res = attach._to_http_stream().get_response()
+            self.assertEqual(res.status_code, 302)
+            self.assertIn('Sec-Fetch-Mode', res.headers['Vary'])
+
+    def test_cors_fetch_of_non_image_still_redirects(self):
+        self._patch_bucket()
+        self.icp.set_param('s3_filestore.public_url', 'https://cdn.example.com')
+        attach = self.env['ir.attachment'].create({
+            'name': 'a.pdf', 'raw': b'%PDF-1.4 test', 'mimetype': 'application/pdf',
+            'public': True,
+        })
+        with self._mock_request(fetch_mode='cors'):
+            res = attach._to_http_stream().get_response()
+        self.assertEqual(res.status_code, 302)
 
     def test_image_stream_resize_raises_not_found_when_object_missing(self):
         bucket, _ = self._patch_bucket()
