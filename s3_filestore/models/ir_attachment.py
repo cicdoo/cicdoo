@@ -22,7 +22,7 @@ from odoo.exceptions import AccessError, UserError
 from odoo.fields import Domain
 from odoo.http import STATIC_CACHE_LONG, Stream, request
 from odoo.sql_db import db_connect
-from odoo.tools import config, human_size, split_every
+from odoo.tools import config, human_size, split_every, str2bool
 from odoo.tools.mimetypes import guess_mimetype
 from odoo.tools.sql import SQL
 
@@ -51,6 +51,12 @@ SYNC_CANCEL_KEY = 's3_sync_cancel'
 
 MAX_SYNC_SLOTS = 8  # matches the _get_sync_concurrency() ceiling
 SYNC_BATCH_SIZE = 100
+# Defaults/ceiling for s3_filestore.read_concurrency (_get_read_concurrency()).
+# Higher than the sync concurrency ceiling: a failed read simply fails and
+# reraises for its own key, it cannot cascade into another row's write the way
+# a sync relocation can, so there is no serialization hazard to bound against.
+DEFAULT_READ_CONCURRENCY = 16
+MAX_READ_CONCURRENCY = 32
 # Keys per reconciliation merge window. ListObjects caps a request at 1000, so
 # this is ~10 requests per side per window.
 RECONCILE_BATCH_SIZE = 10000
@@ -79,6 +85,13 @@ GENERIC_MIMETYPE = 'application/octet-stream'
 # Codes S3/R2 use for "the object is not there". A dangling s3:// pointer is a
 # filestore integrity problem, not a repair error, and must not poison the run.
 _S3_MISSING_ERROR_CODES = frozenset(('404', 'NoSuchKey', 'NotFound'))
+# Preview-image field names Kanban cards, Gantt row thumbnails (web_gantt's
+# `thumbnails=` view attribute) and the avatar_user widget request --
+# image.mixin/avatar.mixin's *_128/*_256 sizes. Deliberately excludes
+# image_512/1024/1920 (full form-view images) and every non-image
+# attachment: forcing the public/CDN branch here can only ever expose a
+# low-res thumbnail, never a private document or a full-resolution image.
+_S3_PUBLIC_CDN_FORCED_FIELDS = frozenset(('image_128', 'image_256', 'avatar_128', 'avatar_256'))
 # guess_mimetype() only fingerprints a header. Enough for the text formats that
 # need a body (SVG needs to reach '/svg'), far short of a whole object.
 S3_SNIFF_BYTES = 64 * 1024
@@ -350,6 +363,22 @@ class IrAttachment(models.Model):
             return None
         return base.rstrip('/') + '/' + key
 
+    def _s3_public_cdn_forced(self):
+        """Whether this S3-backed attachment should be served via the public/CDN
+        base URL regardless of its own `public` flag.
+
+        Scoped to _S3_PUBLIC_CDN_FORCED_FIELDS -- the Kanban-card/Gantt-thumbnail/
+        avatar_user-widget preview sizes -- rather than every attachment, so
+        enabling this can never turn a private document or full-resolution image
+        into a permanent unsigned link, only these small previews. Also a no-op
+        unless `s3_filestore.public_url` is configured -- callers still fall
+        back to presigned when it isn't.
+        """
+        if self.res_field not in _S3_PUBLIC_CDN_FORCED_FIELDS:
+            return False
+        icp = self.env['ir.config_parameter'].sudo()
+        return str2bool(icp.get_param('s3_filestore.public_cdn_all_attachments'), False)
+
     s3_filestore_url = fields.Char(
         string="S3 URL", compute='_compute_s3_filestore_url', groups='base.group_system')
 
@@ -368,7 +397,7 @@ class IrAttachment(models.Model):
         (self - s3_records).s3_filestore_url = False
         for attach in s3_records:
             key = attach.store_fname[len(S3_MARKER):]
-            url = attach.public and attach._get_s3_public_url(key)
+            url = (attach.public or attach._s3_public_cdn_forced()) and attach._get_s3_public_url(key)
             if not url:
                 try:
                     url = attach._get_s3_presigned_url(key)
@@ -970,6 +999,22 @@ class IrAttachment(models.Model):
         return max(1, min(concurrency, 8))
 
     @api.model
+    def _get_read_concurrency(self):
+        """How many distinct S3 keys _compute_raw() fetches in parallel.
+
+        Unlike _get_sync_concurrency(), a read that fails only fails its own
+        key -- there is no write to cascade into another row, so this can
+        default higher than the sync ceiling. Raise s3_filestore.read_concurrency
+        (ceiling MAX_READ_CONCURRENCY) if a view still asks for more keys than
+        the default comfortably batches.
+        """
+        icp = self.env['ir.config_parameter'].sudo()
+        concurrency = int(
+            icp.get_param('s3_filestore.read_concurrency', str(DEFAULT_READ_CONCURRENCY))
+            or DEFAULT_READ_CONCURRENCY)
+        return max(1, min(concurrency, MAX_READ_CONCURRENCY))
+
+    @api.model
     def _get_sync_batch_size(self):
         """How many attachments _cron_sync_to_s3()/_cron_sync_from_s3() move per pass.
 
@@ -1264,7 +1309,15 @@ class IrAttachment(models.Model):
         local copy unreadable and deliberately left it alone. s3_synced already
         reads false for it, same as a genuinely pending upload; _repair_synced_flags()
         is what tells the two apart.
+
+        s3_synced is a stored compute: a row written earlier in this same,
+        still-open transaction can have its new value sitting in the ORM's
+        pending-recompute queue with nothing yet written to the column this
+        raw query reads. flush_model() first, or such a row reads back NULL
+        here -- which `s3_synced = false` does not match -- and is silently
+        skipped by this repair pass for the rest of the transaction.
         """
+        self.flush_model(['s3_synced'])
         self.env.cr.execute("""
               SELECT id, store_fname, checksum
                 FROM ir_attachment
@@ -2167,6 +2220,50 @@ class IrAttachment(models.Model):
         self.env.ref('s3_filestore.ir_cron_sync_from_s3')._trigger()
         return {'already_running': False}
 
+    def _s3_batch_read(self, fnames):
+        """``{fname: bytes}`` for each distinct S3-backed ``store_fname`` in ``fnames``.
+
+        Goes through the low-level client (``bucket.meta.client.get_object``)
+        rather than ``bucket.Object(key).get()``: botocore's client is
+        documented thread-safe, a boto3 resource is not, and this module
+        already treats that as load-bearing -- _get_s3_bucket() caches one
+        Bucket resource per cursor, and the sync dispatcher gives every
+        worker thread its own cursor/bucket rather than sharing one across
+        threads. Reusing the cached resource across this executor's threads
+        would reintroduce exactly that hazard.
+        """
+        bucket = self._get_s3_bucket()
+        client = bucket.meta.client
+
+        def read_one(fname):
+            key = fname[len(S3_MARKER):]
+            try:
+                return fname, client.get_object(Bucket=bucket.name, Key=key)['Body'].read()
+            except ClientError:
+                _logger.exception("Failed to read s3 key %s", key)
+                raise
+
+        with ThreadPoolExecutor(max_workers=min(len(fnames), self._get_read_concurrency())) as executor:
+            return dict(executor.map(read_one, fnames))
+
+    @api.depends('store_fname', 'db_datas')
+    def _compute_raw(self):
+        s3_records = self.filtered(lambda a: a.store_fname and a.store_fname.startswith(S3_MARKER))
+        non_s3 = self - s3_records
+        if non_s3:
+            super(IrAttachment, non_s3)._compute_raw()
+        if not s3_records:
+            return
+
+        by_fname = defaultdict(list)
+        for attach in s3_records:
+            by_fname[attach.store_fname].append(attach)
+        data_by_fname = self._s3_batch_read(list(by_fname))
+        for fname, attaches in by_fname.items():
+            data = data_by_fname[fname]
+            for attach in attaches:
+                attach.raw = data
+
     @api.model
     def _file_read(self, fname, size=None):
         if not fname.startswith(S3_MARKER):
@@ -2493,8 +2590,12 @@ class IrAttachment(models.Model):
         # that check already passed), not through this flag. Without this they
         # fall back to short-lived presigned URLs a CDN can't cache, even though
         # every visitor is served the same bytes.
+        # _s3_public_cdn_forced() only returns True for the small Kanban/Gantt/
+        # avatar-widget preview fields (see _S3_PUBLIC_CDN_FORCED_FIELDS) -- it
+        # can never widen this to a private document or a full-size image.
         is_public = self.public or (
-            self.res_model == 'website' and self.res_field in ('logo', 'favicon'))
+            self.res_model == 'website' and self.res_field in ('logo', 'favicon')
+        ) or self._s3_public_cdn_forced()
 
         stream = S3RedirectStream(
             mimetype=self.mimetype,

@@ -21,6 +21,10 @@ class ResConfigSettings(models.TransientModel):
         string="Key Prefix", config_parameter='s3_filestore.key_prefix', groups='base.group_system')
     s3_filestore_public_url = fields.Char(
         string="Public URL / CDN Base URL", config_parameter='s3_filestore.public_url', groups='base.group_system')
+    s3_filestore_public_cdn_all_attachments = fields.Boolean(
+        string="Serve Kanban/Gantt/Avatar Thumbnails via Public CDN",
+        config_parameter='s3_filestore.public_cdn_all_attachments',
+        default=False, groups='base.group_system')
     s3_filestore_access_key_id = fields.Char(
         string="Access Key ID", config_parameter='s3_filestore.access_key_id', groups='base.group_system')
     s3_filestore_secret_access_key = fields.Char(
@@ -28,3 +32,6 @@ class ResConfigSettings(models.TransientModel):
     s3_filestore_sync_concurrency = fields.Integer(
         string="Sync Concurrency", config_parameter='s3_filestore.sync_concurrency',
         default=1, groups='base.group_system')
+    s3_filestore_read_concurrency = fields.Integer(
+        string="Read Concurrency", config_parameter='s3_filestore.read_concurrency',
+        default=16, groups='base.group_system')

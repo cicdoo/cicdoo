@@ -33,14 +33,20 @@
                                     <label for="s3_filestore_key_prefix" class="col-lg-3"/>
                                     <field name="s3_filestore_key_prefix" class="col-lg-6" placeholder="prod/"/>
                                 </div>
-                                <div class="row mt8">
+                            </div>
+                        </setting>
+                        <setting id="s3_filestore_public_cdn_setting" string="Public CDN"
+                                 invisible="ir_attachment_location != 's3'">
+                            <div class="content-group">
+                                <div class="row mt16">
                                     <label for="s3_filestore_public_url" class="col-lg-3"/>
                                     <field name="s3_filestore_public_url" class="col-lg-6"
                                            placeholder="https://cdn.example.com or https://pub-xxxx.r2.dev"/>
                                 </div>
                                 <div class="text-muted">
                                     Only used for attachments already flagged Public in Odoo (website images,
-                                    public documents). This URL/bucket must itself be publicly readable
+                                    public documents), unless "Serve Kanban/Gantt/Avatar Thumbnails via Public
+                                    CDN" below is enabled. This URL/bucket must itself be publicly readable
                                     (e.g. a CDN or R2 public-bucket domain). Private attachments keep using
                                     short-lived presigned URLs regardless of this setting.
                                     <strong>Security:</strong> objects are content-addressed and share one
@@ -51,6 +57,22 @@
                                     expiry — including objects backing "private" attachments. Point this at a
                                     dedicated public bucket/CDN that only receives public content, or leave it
                                     empty to serve everything through expiring presigned URLs.
+                                </div>
+                                <div class="row mt16">
+                                    <field name="s3_filestore_public_cdn_all_attachments" class="oe_inline"/>
+                                    <label for="s3_filestore_public_cdn_all_attachments"/>
+                                </div>
+                                <div class="text-muted">
+                                    <b>Warning:</b> when enabled, the small preview images Kanban cards, Gantt
+                                    rows and user/employee avatars use (image_128, image_256, avatar_128,
+                                    avatar_256) are served from the Public CDN Base URL above as a permanent,
+                                    unsigned link instead of a short-lived presigned URL, even when the
+                                    underlying attachment is not flagged Public -- e.g. an employee's Kanban
+                                    thumbnail. Anyone who obtains such a link can fetch that thumbnail
+                                    indefinitely, even after their Odoo access to it is revoked. Full-size
+                                    images and non-image attachments (documents, contracts, ...) are never
+                                    affected by this setting. Has no effect unless the Public CDN Base URL
+                                    above is also set.
                                 </div>
                             </div>
                         </setting>
@@ -71,6 +93,11 @@
                                  help="Number of attachments transferred to/from S3 in parallel per sync cron run."
                                  invisible="ir_attachment_location != 's3'">
                             <field name="s3_filestore_sync_concurrency"/>
+                        </setting>
+                        <setting id="s3_filestore_read_setting" string="Read Concurrency"
+                                 help="Number of distinct S3 objects fetched in parallel when a view needs several attachments at once (e.g. Kanban avatars)."
+                                 invisible="ir_attachment_location != 's3'">
+                            <field name="s3_filestore_read_concurrency"/>
                         </setting>
                         <setting id="s3_filestore_dashboard_setting">
                             <button name="%(s3_filestore.action_s3_filestore_dashboard_client)d" type="action"
