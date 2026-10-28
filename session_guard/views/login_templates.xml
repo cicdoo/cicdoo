@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="login_session_guard" inherit_id="web.login">
+        <xpath expr="//form[@data-captcha='login']" position="before">
+            <p t-if="request.params.get('session_guard')" class="alert alert-info" role="status">
+                Your session was signed out. Please sign in again.
+            </p>
+        </xpath>
+        <xpath expr="//form[@data-captcha='login']" position="inside">
+            <input type="hidden" id="sg_challenge" t-att-value="request.env['session_guard.binding'].get_login_challenge()"/>
+        </xpath>
+    </template>
+</odoo>

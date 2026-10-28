@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="session_guard_alert_view_list" model="ir.ui.view">
+        <field name="name">session_guard.alert.list</field>
+        <field name="model">session_guard.alert</field>
+        <field name="arch" type="xml">
+            <list create="false" edit="false" delete="false">
+                <field name="create_date"/>
+                <field name="user_id"/>
+                <field name="reason"/>
+                <field name="score"/>
+                <field name="observed_ip"/>
+                <field name="browser"/>
+                <field name="mail_state"/>
+                <field name="suppressed_count"/>
+            </list>
+        </field>
+    </record>
+    <record id="session_guard_alert_view_form" model="ir.ui.view">
+        <field name="name">session_guard.alert.form</field>
+        <field name="model">session_guard.alert</field>
+        <field name="arch" type="xml">
+            <form create="false" edit="false" delete="false">
+                <header>
+                    <button name="action_revoke_session" type="object" string="Revoke this session"/>
+                    <button name="action_revoke_user_sessions" type="object" string="Revoke all sessions of this user"/>
+                </header>
+                <sheet>
+                    <group>
+                        <group>
+                            <field name="user_id"/>
+                            <field name="binding_id"/>
+                            <field name="reason"/>
+                            <field name="score"/>
+                            <field name="signals"/>
+                        </group>
+                        <group>
+                            <field name="auth_ip"/>
+                            <field name="observed_ip"/>
+                            <field name="browser"/>
+                            <field name="platform"/>
+                            <field name="country"/>
+                            <field name="user_agent"/>
+                            <field name="mail_state"/>
+                            <field name="suppressed_count"/>
+                        </group>
+                    </group>
+                </sheet>
+            </form>
+        </field>
+    </record>
+    <record id="session_guard_alert_action" model="ir.actions.act_window">
+        <field name="name">Session alerts</field>
+        <field name="res_model">session_guard.alert</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

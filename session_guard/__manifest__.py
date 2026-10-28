@@ -1,0 +1,33 @@
+{
+    'name': 'Session Guard',
+    'summary': 'Detect, revoke and alert hijacked sessions',
+    'author': 'CICDoo',
+    'version': '19.0.1.0.0',
+    'category': 'Hidden/Tools',
+    'depends': ['web', 'bus', 'mail', 'portal'],
+    'data': [
+        'security/ir.model.access.csv',
+        'security/ir_rules.xml',
+        'data/ir_config_parameter.xml',
+        'data/mail_template.xml',
+        'data/ir_cron.xml',
+        'views/binding_views.xml',
+        'views/alert_views.xml',
+        'views/menu.xml',
+        'views/res_users_views.xml',
+        'views/res_config_settings_views.xml',
+        'views/portal_templates.xml',
+        'views/login_templates.xml',
+    ],
+    'assets': {
+        'web.assets_backend': ['session_guard/static/src/session_guard_service.js'],
+        'web.assets_frontend': [
+            'session_guard/static/src/session_guard_service.js',
+            'session_guard/static/src/session_guard_login.js',
+        ],
+        'bus.websocket_worker_assets': ['session_guard/static/src/worker/session_proof_worker.js'],
+    },
+    'post_init_hook': 'post_init_hook',
+    'installable': True,
+    'license': 'LGPL-3',
+}

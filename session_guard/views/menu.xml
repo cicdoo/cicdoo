@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <menuitem id="menu_session_guard_binding" name="Session bindings" parent="base.menu_security"
+              action="session_guard_binding_action" groups="base.group_system" sequence="40"/>
+    <menuitem id="menu_session_guard_alert" name="Session alerts" parent="base.menu_security"
+              action="session_guard_alert_action" groups="base.group_system" sequence="41"/>
+</odoo>

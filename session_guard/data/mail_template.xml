@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="mail_template_alert" model="mail.template">
+        <field name="name">Session Guard: alert</field>
+        <field name="model_id" ref="model_session_guard_alert"/>
+        <field name="subject">Security alert: unusual activity on a session of {{ object.user_id.name }}</field>
+        <field name="email_from">{{ object.env.company.email_formatted or user.email_formatted }}</field>
+        <field name="auto_delete" eval="True"/>
+        <field name="body_html" type="html">
+<div>
+    <p>Unusual activity was detected on a session of <strong t-out="object.user_id.name"/>.</p>
+    <ul>
+        <li>Result: <t t-out="dict(object._fields['reason'].selection).get(object.reason)"/></li>
+        <li>Risk score: <t t-out="object.score"/> (<t t-out="object.signals"/>)</li>
+        <li>Established from: <t t-out="object.auth_ip"/></li>
+        <li>Request from: <t t-out="object.observed_ip"/> (<t t-out="object.browser"/> / <t t-out="object.platform"/>)</li>
+    </ul>
+    <p>If this was not you, change your password. Open the security settings to sign out everywhere.</p>
+</div>
+        </field>
+    </record>
+</odoo>

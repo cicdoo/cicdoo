@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="rule_binding_own" model="ir.rule">
+        <field name="name">Session binding: own sessions</field>
+        <field name="model_id" ref="model_session_guard_binding"/>
+        <field name="domain_force">[('user_id', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('base.group_user'))]"/>
+    </record>
+    <record id="rule_binding_system" model="ir.rule">
+        <field name="name">Session binding: all (settings managers)</field>
+        <field name="model_id" ref="model_session_guard_binding"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('base.group_system'))]"/>
+    </record>
+    <record id="rule_alert_system" model="ir.rule">
+        <field name="name">Session alert: all (settings managers)</field>
+        <field name="model_id" ref="model_session_guard_alert"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('base.group_system'))]"/>
+    </record>
+</odoo>

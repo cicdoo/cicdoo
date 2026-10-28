@@ -1,0 +1,4 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_session_guard_binding_user,session_guard.binding user,model_session_guard_binding,base.group_user,1,0,0,0
+access_session_guard_binding_system,session_guard.binding system,model_session_guard_binding,base.group_system,1,0,0,0
+access_session_guard_alert_system,session_guard.alert system,model_session_guard_alert,base.group_system,1,0,0,0

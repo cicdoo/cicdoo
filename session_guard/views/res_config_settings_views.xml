@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form_session_guard" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.session_guard</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="base_setup.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//block[@name='users_setting_container']" position="after">
+                <block title="Session Guard" name="session_guard_setting_container">
+                    <setting string="Legacy session grace" help="Hours existing sessions stay valid after the module is installed.">
+                        <field name="session_guard_legacy_grace_hours"/>
+                    </setting>
+                    <setting string="Risk thresholds" help="A request scoring at least the alert threshold raises an alert; at least the revoke threshold revokes the session.">
+                        <div class="row"><label class="col-lg-4" for="session_guard_alert_threshold"/><field name="session_guard_alert_threshold"/></div>
+                        <div class="row"><label class="col-lg-4" for="session_guard_revoke_threshold"/><field name="session_guard_revoke_threshold"/></div>
+                    </setting>
+                    <setting string="Proof of possession" help="Comma-separated group ids. Leave empty to keep it off.">
+                        <field name="session_guard_pop_group_ids"/>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

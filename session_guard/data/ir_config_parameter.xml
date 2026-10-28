@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="param_legacy_grace_hours" model="ir.config_parameter">
+        <field name="key">session_guard.legacy_grace_hours</field>
+        <field name="value">24</field>
+    </record>
+    <record id="param_alert_threshold" model="ir.config_parameter">
+        <field name="key">session_guard.alert_threshold</field>
+        <field name="value">40</field>
+    </record>
+    <record id="param_revoke_threshold" model="ir.config_parameter">
+        <field name="key">session_guard.revoke_threshold</field>
+        <field name="value">80</field>
+    </record>
+    <record id="param_pop_group_ids" model="ir.config_parameter">
+        <field name="key">session_guard.pop_group_ids</field>
+        <field name="value"></field>
+    </record>
+</odoo>

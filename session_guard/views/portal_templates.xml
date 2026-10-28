@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="portal_my_security_session_guard" inherit_id="portal.portal_my_security">
+        <xpath expr="//section[@name='portal_revoke_all_devices_popup']" position="after">
+            <section name="session_guard_signout_everywhere">
+                <h4>Sign out everywhere</h4>
+                <form action="/session_guard/signout_everywhere" method="post">
+                    <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                    <p t-if="request.params.get('session_guard_error')" class="text-danger">Wrong password.</p>
+                    <div class="mb-2">
+                        <input type="password" name="password" class="form-control" placeholder="Password" required="required" autocomplete="current-password"/>
+                    </div>
+                    <button type="submit" class="btn btn-light">Sign out everywhere (including this browser)</button>
+                </form>
+            </section>
+        </xpath>
+    </template>
+</odoo>

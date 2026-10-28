@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_users_form_session_guard" model="ir.ui.view">
+        <field name="name">res.users.form.session_guard</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Session Guard" name="session_guard" groups="base.group_system">
+                    <group>
+                        <field name="session_guard_invalid_before"/>
+                    </group>
+                    <button name="action_session_guard_revoke_all" type="object" string="Revoke all sessions of this user"
+                            class="btn-secondary"/>
+                </page>
+            </xpath>
+        </field>
+    </record>
+    <record id="view_users_form_simple_modif_session_guard" model="ir.ui.view">
+        <field name="name">res.users.preferences.form.session_guard</field>
+        <field name="model">res.users</field>
+        <field name="inherit_id" ref="base.view_users_form_simple_modif"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="Sessions" name="session_guard">
+                    <button name="action_session_guard_revoke_current" type="object" string="Sign out this session"
+                            class="btn-secondary"/>
+                    <button name="action_session_guard_revoke_all" type="object" string="Sign out everywhere"
+                            class="btn-secondary ms-2"/>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>
