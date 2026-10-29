@@ -1,6 +1,8 @@
 import hashlib
 import ipaddress
 import logging
+import random
+import time
 
 from odoo import api, fields, models, SUPERUSER_ID
 from odoo.http import STORED_SESSION_BYTES, GeoIP, SessionExpiredException, get_session_max_inactivity, root
@@ -8,6 +10,14 @@ from odoo.http import STORED_SESSION_BYTES, GeoIP, SessionExpiredException, get_
 from odoo.addons.base.models.res_users import check_identity
 
 from .. import pop
+
+try:
+    from odoo.service.model import PG_CONCURRENCY_EXCEPTIONS_TO_RETRY
+except ImportError:  # pragma: no cover
+    import psycopg2.errors
+    PG_CONCURRENCY_EXCEPTIONS_TO_RETRY = (psycopg2.errors.SerializationFailure, psycopg2.errors.DeadlockDetected)
+
+EVALUATE_ATTEMPTS = 5
 
 _logger = logging.getLogger(__name__)
 
@@ -211,6 +221,23 @@ class SessionGuardBinding(models.Model):
                 env['res.users'].sudo().browse(uid).has_group('base.group_system')
         inactivity = get_session_max_inactivity(env)
 
+        # the binding row lock can lose a race against a parallel request of
+        # the same session; retry on a fresh cursor (fresh snapshot)
+        for attempt in range(EVALUATE_ATTEMPTS):
+            try:
+                return self._evaluate_request_locked(
+                    env, identifier, uid, obs, httprequest, grace, alert_threshold,
+                    revoke_threshold, pop_required, admin_unsafe, inactivity)
+            except PG_CONCURRENCY_EXCEPTIONS_TO_RETRY:
+                if attempt == EVALUATE_ATTEMPTS - 1:
+                    raise
+                _logger.info("session_guard: binding lock conflict, retry %s", attempt + 1)
+                time.sleep(random.uniform(0.01, 0.05) * (attempt + 1))
+
+    @api.model
+    def _evaluate_request_locked(self, env, identifier, uid, obs, httprequest, grace, alert_threshold,
+                                 revoke_threshold, pop_required, admin_unsafe, inactivity):
+        registry = env.registry
         verdict = {'action': 'ok', 'obs': obs}
         with registry.cursor() as cr:
             cr.execute(f"""
@@ -294,7 +321,9 @@ class SessionGuardBinding(models.Model):
                SET last_seen = {UTC_NOW}, last_ip = %s, last_country = %s,
                    expire_at = {UTC_NOW} + %s * interval '1 second'
              WHERE id = %s
-        """, (obs['ip'], obs['country'], inactivity, bid))
+               AND (last_seen IS NULL OR last_seen < {UTC_NOW} - interval '5 seconds'
+                    OR last_ip IS DISTINCT FROM %s OR last_country IS DISTINCT FROM %s)
+        """, (obs['ip'], obs['country'], inactivity, bid, obs['ip'], obs['country']))
 
     @api.model
     def _check_proof(self, registry, identifier, spki, httprequest, cr=None, method=None, target=None, body=None,
