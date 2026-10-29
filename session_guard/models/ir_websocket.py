@@ -1,5 +1,6 @@
 from odoo import models
 from odoo.addons.bus.websocket import wsrequest
+from .binding import client_ip
 from odoo.http import STORED_SESSION_BYTES, SessionExpiredException
 
 
@@ -33,5 +34,5 @@ class IrWebsocket(models.AbstractModel):
         if result == 'ok':
             ws._sg_pop_ok = True
             return
-        Binding._proof_failed(identifier, session.uid, bid, result, {'ip': wsrequest.httprequest.remote_addr})
+        Binding._proof_failed(identifier, session.uid, bid, result, {'ip': client_ip(wsrequest.httprequest)})
         raise SessionExpiredException("Missing session proof")

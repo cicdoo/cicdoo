@@ -56,10 +56,51 @@ def subnet_of(ip):
     return str(ipaddress.ip_network(f'{addr}/{prefix}', strict=False))
 
 
+def _parse_ip(value):
+    try:
+        return ipaddress.ip_address((value or '').strip())
+    except ValueError:
+        return None
+
+
+def client_ip(httprequest):
+    """ The visitor's address. Forwarded headers are consulted only when the
+    direct peer is a private/loopback/link-local address (our own proxy), so a
+    public client can never spoof its IP. """
+    peer = httprequest.remote_addr or ''
+    peer_addr = _parse_ip(peer)
+    if peer_addr is None or not peer_addr.is_private:
+        return peer
+    headers = httprequest.headers
+    for part in reversed((headers.get('X-Forwarded-For') or '').split(',')):
+        addr = _parse_ip(part)
+        if addr is not None and not addr.is_private:
+            return str(addr)
+    for name in ('X-Real-IP', 'CF-Connecting-IP'):
+        addr = _parse_ip(headers.get(name))
+        if addr is not None and not addr.is_private:
+            return str(addr)
+    return peer
+
+
+_INTERNAL_NETS = [ipaddress.ip_network(n) for n in (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16',
+    'fc00::/7', 'fe80::/10', '::1/128')]
+
+
+def _is_private_subnet(subnet):
+    """ Internal (proxy) networks only; documentation ranges do not count. """
+    try:
+        net = ipaddress.ip_network(subnet, strict=False)
+    except ValueError:
+        return False
+    return any(net.version == n.version and net.subnet_of(n) for n in _INTERNAL_NETS)
+
+
 def observe(httprequest):
     """ The risk-relevant attributes of an HTTP request. """
     agent = httprequest.user_agent
-    ip = httprequest.remote_addr or ''
+    ip = client_ip(httprequest)
     return {
         'browser': (agent.browser or '').casefold(),
         'platform': (agent.platform or '').casefold(),
@@ -144,7 +185,9 @@ class SessionGuardBinding(models.Model):
         if not browser_changed and not platform_changed and base['ua_hash'] != obs['ua_hash']:
             score += W_UA
             reasons.append('ua')
-        subnet_changed = bool(base['subnet'] and obs['subnet'] and base['subnet'] != obs['subnet'])
+        # bindings made before client_ip() hold the proxy's private subnet: no signal
+        subnet_changed = bool(base['subnet'] and obs['subnet'] and base['subnet'] != obs['subnet']
+                              and not _is_private_subnet(base['subnet']))
         if subnet_changed:
             score += W_NETWORK
             reasons.append('network')

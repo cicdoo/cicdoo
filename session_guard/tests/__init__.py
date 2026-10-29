@@ -7,3 +7,4 @@ from . import test_fail_closed
 from . import test_pop
 from . import test_websocket
 from . import test_cookies
+from . import test_client_ip
