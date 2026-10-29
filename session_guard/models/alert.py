@@ -51,7 +51,12 @@ class SessionGuardAlert(models.Model):
         Returns the new alert id, or False when it was suppressed. """
         registry = self.env.registry
         with registry.cursor() as cr:
-            cr.execute("SELECT id FROM res_users WHERE id = %s FOR UPDATE", (user_id,))
+            # Fail fast rather than hang a worker if a lock is ever contended.
+            cr.execute("SET LOCAL lock_timeout = '3s'")
+            # Advisory lock, not a res_users row lock: the request's own cursor
+            # holds FOR KEY SHARE on that row (res_device_log FK) until commit,
+            # so FOR UPDATE here would self-deadlock.
+            cr.execute("SELECT pg_advisory_xact_lock(hashtext('session_guard.alert'), %s)", (user_id,))
             cr.execute(f"""
                 SELECT id FROM session_guard_alert
                  WHERE user_id = %s AND session_identifier = %s AND reason = %s
