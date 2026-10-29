@@ -65,3 +65,15 @@ class TestRevoke(GuardCase):
         Binding._terminate([binding.session_identifier], 'test')
         Binding._terminate([binding.session_identifier], 'test')
         self.assertEqual(self.state_of(binding.session_identifier), 'revoked')
+
+    def test_alert_count_and_open_alerts(self):
+        user = self.make_user('sg_cnt')
+        binding = self.make_binding(user)
+        other = self.make_binding(user)
+        obs = {'ip': '203.0.113.5', 'browser': 'chrome', 'platform': 'windows', 'country': '', 'ua': 'UA'}
+        self.env['session_guard.alert']._record(
+            user.id, binding.session_identifier, 'hijack', 80, obs, binding_id=binding.id)
+        self.assertEqual(binding.alert_count, 1)
+        self.assertEqual(other.alert_count, 0)
+        action = binding.action_open_alerts()
+        self.assertEqual(action['domain'], [('binding_id', '=', binding.id)])

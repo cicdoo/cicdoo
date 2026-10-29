@@ -1,6 +1,7 @@
 import logging
 
 from odoo import api, fields, models, SUPERUSER_ID
+from odoo.exceptions import AccessError
 from odoo.addons.base.models.res_users import check_identity
 
 _logger = logging.getLogger(__name__)
@@ -37,6 +38,12 @@ class SessionGuardAlert(models.Model):
         [('pending', 'Pending'), ('queued', 'Queued'), ('suppressed', 'Suppressed')],
         default='pending', required=True, readonly=True)
     suppressed_count = fields.Integer(readonly=True)
+    review_state = fields.Selection(
+        [('new', 'New'), ('confirmed', 'Confirmed hijack'), ('dismissed', 'False positive')],
+        default='new', required=True, index=True, readonly=True)
+    reviewed_by = fields.Many2one('res.users', readonly=True)
+    reviewed_at = fields.Datetime(readonly=True)
+    binding_state = fields.Selection(related='binding_id.state', string='Session state')
 
     @api.model
     def _record(self, user_id, identifier, reason, score, obs, signals=(), auth_ip='', binding_id=None):
@@ -119,4 +126,27 @@ class SessionGuardAlert(models.Model):
     @check_identity
     def action_revoke_user_sessions(self):
         self.user_id.sudo()._session_guard_revoke_all('manual')
+        return True
+
+    def _check_reviewer(self):
+        if not self.env.user.has_group('base.group_system'):
+            raise AccessError(self.env._("Only administrators can review session alerts."))
+
+    def _mark_reviewed(self, state):
+        self.sudo().write({
+            'review_state': state,
+            'reviewed_by': self.env.user.id,
+            'reviewed_at': fields.Datetime.now(),
+        })
+
+    def action_dismiss(self):
+        self._check_reviewer()
+        self._mark_reviewed('dismissed')
+        return True
+
+    @check_identity
+    def action_confirm(self):
+        self._check_reviewer()
+        self.env['session_guard.binding'].sudo()._terminate(self.mapped('session_identifier'), 'manual')
+        self._mark_reviewed('confirmed')
         return True

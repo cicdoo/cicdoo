@@ -6,6 +6,10 @@
         <field name="arch" type="xml">
             <list create="false" edit="false" delete="false"
                   decoration-danger="state == 'revoked'" decoration-warning="state in ('legacy', 'pending')">
+                <header>
+                    <button name="action_revoke_session" type="object" string="Revoke selected sessions"
+                            groups="base.group_system"/>
+                </header>
                 <field name="user_id"/>
                 <field name="state"/>
                 <field name="auth_browser"/>
@@ -14,6 +18,7 @@
                 <field name="last_ip"/>
                 <field name="established_at"/>
                 <field name="last_seen"/>
+                <field name="alert_count"/>
             </list>
         </field>
     </record>
@@ -30,6 +35,12 @@
                     <field name="state" widget="statusbar"/>
                 </header>
                 <sheet>
+                    <div class="oe_button_box" name="button_box">
+                        <button name="action_open_alerts" type="object" class="oe_stat_button" icon="fa-bell"
+                                invisible="alert_count == 0">
+                            <field name="alert_count" widget="statinfo" string="Alerts"/>
+                        </button>
+                    </div>
                     <group>
                         <group>
                             <field name="user_id"/>
@@ -53,9 +64,32 @@
             </form>
         </field>
     </record>
+    <record id="session_guard_binding_view_search" model="ir.ui.view">
+        <field name="name">session_guard.binding.search</field>
+        <field name="model">session_guard.binding</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="user_id"/>
+                <field name="auth_ip"/>
+                <field name="last_ip"/>
+                <filter name="active" string="Active" domain="[('state', '=', 'protected')]"/>
+                <filter name="revoked" string="Revoked" domain="[('state', '=', 'revoked')]"/>
+                <filter name="relogin" string="Needs re-login" domain="[('state', 'in', ('pending', 'legacy'))]"/>
+                <separator/>
+                <filter name="with_alerts" string="With alerts" domain="[('alert_ids', '!=', False)]"/>
+                <filter name="unreviewed_alerts" string="Unreviewed alerts"
+                        domain="[('alert_ids.review_state', '=', 'new')]"/>
+                <group>
+                    <filter name="group_user" string="User" context="{'group_by': 'user_id'}"/>
+                    <filter name="group_state" string="State" context="{'group_by': 'state'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
     <record id="session_guard_binding_action" model="ir.actions.act_window">
         <field name="name">Session bindings</field>
         <field name="res_model">session_guard.binding</field>
         <field name="view_mode">list,form</field>
+        <field name="context">{'search_default_active': 1}</field>
     </record>
 </odoo>

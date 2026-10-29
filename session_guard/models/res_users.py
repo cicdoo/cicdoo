@@ -33,6 +33,23 @@ class ResUsers(models.Model):
                 (now, current))
         Binding._terminate(identifiers, reason)
 
+    def _session_guard_open(self, model, name):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': name,
+            'res_model': model,
+            'view_mode': 'list,form',
+            'domain': [('user_id', '=', self.id)],
+            'context': {'search_default_to_review': 0, 'search_default_active': 0},
+        }
+
+    def action_session_guard_open_sessions(self):
+        return self._session_guard_open('session_guard.binding', self.env._("Sessions"))
+
+    def action_session_guard_open_alerts(self):
+        return self._session_guard_open('session_guard.alert', self.env._("Session alerts"))
+
     @check_identity
     def action_session_guard_revoke_all(self):
         self.ensure_one()

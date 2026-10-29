@@ -97,6 +97,7 @@ class SessionGuardBinding(models.Model):
     pop_state = fields.Selection([('none', 'None'), ('enrolled', 'Enrolled')], default='none', readonly=True)
     pop_spki = fields.Text(readonly=True)
     alert_ids = fields.One2many('session_guard.alert', 'binding_id')
+    alert_count = fields.Integer(compute='_compute_alert_count')
 
     _identifier_uniq = models.Constraint('UNIQUE(session_identifier)', 'One binding per session.')
 
@@ -438,6 +439,24 @@ class SessionGuardBinding(models.Model):
             "SELECT session_identifier FROM session_guard_binding "
             "WHERE user_id IN %s AND state != 'revoked'", (tuple(user_ids) or (0,),))
         return [r[0] for r in self.env.cr.fetchall()]
+
+    def _compute_alert_count(self):
+        groups = self.env['session_guard.alert'].sudo()._read_group(
+            [('binding_id', 'in', self.ids)], ['binding_id'], ['__count'])
+        counts = {binding.id: count for binding, count in groups}
+        for binding in self:
+            binding.alert_count = counts.get(binding.id, 0)
+
+    def action_open_alerts(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'name': self.env._("Session alerts"),
+            'res_model': 'session_guard.alert',
+            'view_mode': 'list,form',
+            'domain': [('binding_id', '=', self.id)],
+            'context': {'search_default_to_review': 0},
+        }
 
     @check_identity
     def action_revoke_session(self):
