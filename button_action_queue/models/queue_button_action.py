@@ -3,6 +3,8 @@ import base64
 import json
 import logging
 import mimetypes
+import queue
+import sys
 import threading
 import traceback
 from urllib.parse import parse_qs, urlparse
@@ -10,38 +12,69 @@ from urllib.parse import parse_qs, urlparse
 import odoo
 from odoo import api, fields, models, _
 from odoo.api import call_kw
+from odoo.exceptions import AccessError, MissingError, UserError, ValidationError
+from odoo.service.model import get_public_method
 
 _logger = logging.getLogger(__name__)
 
 # ── Concurrency control ─────────────────────────────────────────────────────
-# Limits the number of background actions running at the same time.
-# Configured via ir.config_parameter "button_action_queue.max_workers" (default 1).
-# Value is read once on first use; restart the server to pick up changes.
-_worker_semaphore = None
-_semaphore_init_lock = threading.Lock()
+# A fixed pool of daemon worker threads consumes queued item ids, so the number
+# of threads is bounded by ``button_action_queue.max_workers`` (default 1) no
+# matter how many requests arrive.  The value is read once per server process,
+# when the pool is first used; restart the server to pick up changes.  The
+# number of pending rows is capped per user (see _check_user_quota).
+_work_queue = queue.Queue()
+_pool_started = False
+_pool_lock = threading.Lock()
+
+# Context keys a queued call must never carry (identity / mode overrides).
+_FORBIDDEN_CONTEXT_KEYS = frozenset({
+    'uid', 'su', 'queue_action_id', 'active_test', 'install_mode', 'module',
+})
 
 
-def _get_worker_semaphore(dbname):
-    global _worker_semaphore
-    if _worker_semaphore is not None:
-        return _worker_semaphore
-    with _semaphore_init_lock:
-        if _worker_semaphore is not None:
-            return _worker_semaphore
+def _sanitize_context(ctx):
+    if not ctx:
+        return {}
+    if not isinstance(ctx, dict):
+        raise ValidationError(_('The context must be a dictionary.'))
+    return {k: v for k, v in ctx.items() if k not in _FORBIDDEN_CONTEXT_KEYS}
+
+
+def _worker_loop():
+    while True:
+        dbname, queue_item_id = _work_queue.get()
+        try:
+            _process_item(dbname, queue_item_id)
+        except Exception:
+            _logger.exception('Threaded processing failed for queue item %s', queue_item_id)
+        finally:
+            _work_queue.task_done()
+
+
+def _ensure_pool(dbname):
+    global _pool_started
+    if _pool_started:
+        return
+    with _pool_lock:
+        if _pool_started:
+            return
         max_workers = 1
         try:
             reg = odoo.registry(dbname)
             with reg.cursor() as cr:
                 env = api.Environment(cr, odoo.SUPERUSER_ID, {})
-                max_workers = int(env['ir.config_parameter'].get_param(
+                max_workers = max(1, int(env['ir.config_parameter'].get_param(
                     'button_action_queue.max_workers', '1'
-                ))
-                max_workers = max(1, max_workers)
+                )))
         except Exception:
             _logger.warning('Could not read max_workers parameter, defaulting to 1')
-        _worker_semaphore = threading.Semaphore(max_workers)
-        _logger.info('Action queue worker semaphore initialised with max_workers=%d', max_workers)
-        return _worker_semaphore
+        for i in range(max_workers):
+            threading.Thread(
+                target=_worker_loop, name=f'button_action_queue_worker_{i}', daemon=True,
+            ).start()
+        _pool_started = True
+        _logger.info('Action queue worker pool started with max_workers=%d', max_workers)
 
 
 _REPORT_MIME_TYPES = {
@@ -56,27 +89,22 @@ _REPORT_MIME_TYPES = {
 }
 
 
-def _process_item_in_thread(dbname, queue_item_id):
-    """Run one queued item in an isolated cursor from a background thread.
-
-    Acquires the global worker semaphore before processing so that at most
-    ``button_action_queue.max_workers`` items run concurrently.
-    """
-    sem = _get_worker_semaphore(dbname)
-    sem.acquire()
-    try:
-        reg = odoo.registry(dbname)
-        with reg.cursor() as cr:
-            env = api.Environment(cr, odoo.SUPERUSER_ID, {})
-            item = env['queue.button.action'].browse(queue_item_id)
-            if not item.exists() or item.state != 'pending':
-                return
-            item._execute_item()
-            cr.commit()
-    except Exception:
-        _logger.exception('Threaded processing failed for queue item %s', queue_item_id)
-    finally:
-        sem.release()
+def _process_item(dbname, queue_item_id):
+    """Run one queued item in an isolated cursor (called from a pool worker)."""
+    reg = odoo.registry(dbname)
+    with reg.cursor() as cr:
+        env = api.Environment(cr, odoo.SUPERUSER_ID, {})
+        # Skip rows another worker is already handling.
+        cr.execute(
+            "SELECT id FROM queue_button_action WHERE id = %s AND state = 'pending' "
+            "FOR UPDATE SKIP LOCKED",
+            [queue_item_id],
+        )
+        if not cr.fetchone():
+            return
+        item = env['queue.button.action'].browse(queue_item_id)
+        item._execute_item()
+        cr.commit()
 
 
 class QueueButtonAction(models.Model):
@@ -157,6 +185,11 @@ class QueueButtonAction(models.Model):
         ondelete='cascade',
     )
     error_message = fields.Text(string='Error Details', readonly=True)
+    error_traceback = fields.Text(
+        string='Technical Traceback',
+        readonly=True,
+        groups='base.group_system',
+    )
 
     # ── Generated report attachments ─────────────────────────────────────────
     attachment_ids = fields.Many2many(
@@ -173,6 +206,58 @@ class QueueButtonAction(models.Model):
         string='Record IDs',
         compute='_compute_record_ids_display',
     )
+
+    # ── Validation ───────────────────────────────────────────────────────────
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if not self.env.su:
+                vals['user_id'] = self.env.uid
+            self._validate_call_vals(vals)
+        return super().create(vals_list)
+
+    @api.model
+    def _validate_call_vals(self, vals):
+        """Validate model/method/JSON structure of a queue row before storing it."""
+        if vals.get('user_id') == odoo.SUPERUSER_ID:
+            raise ValidationError(_('Actions cannot be queued on behalf of the superuser.'))
+        queue_type = vals.get('queue_type', 'button')
+        model_name = vals.get('model_name')
+        if model_name and model_name not in self.env:
+            raise ValidationError(_('Unknown model: %s', model_name))
+        if queue_type == 'button':
+            if not model_name or not vals.get('action_name'):
+                raise ValidationError(_('A model and a method are required.'))
+            get_public_method(self.env[model_name], vals['action_name'])
+        elif queue_type == 'server_action':
+            if not self.env['ir.actions.server'].sudo().browse(
+                vals.get('server_action_id') or 0
+            ).exists():
+                raise ValidationError(_('Unknown server action.'))
+        for key, expected in (('args_json', list), ('kwargs_json', dict), ('context_json', dict)):
+            if vals.get(key):
+                try:
+                    parsed = json.loads(vals[key])
+                except ValueError:
+                    raise ValidationError(_('%s is not valid JSON.', key))
+                if not isinstance(parsed, expected):
+                    raise ValidationError(_('%s has an invalid structure.', key))
+
+    @api.model
+    def _check_user_quota(self, user_id=None):
+        """Raise if the user already has too many pending/running rows."""
+        user_id = user_id or self.env.uid
+        try:
+            limit = int(self.env['ir.config_parameter'].sudo().get_param(
+                'button_action_queue.max_pending_per_user', '20'))
+        except (TypeError, ValueError):
+            limit = 20
+        count = self.sudo().search_count([
+            ('user_id', '=', user_id),
+            ('state', 'in', ('pending', 'running')),
+        ])
+        if count >= max(1, limit):
+            raise UserError(_('Too many actions are already queued. Please wait for some to finish.'))
 
     @api.depends('args_json')
     def _compute_record_ids_display(self):
@@ -221,13 +306,9 @@ class QueueButtonAction(models.Model):
     # ── Async entry points ───────────────────────────────────────────────────
     @api.model
     def _dispatch_thread(self, queue_item_id):
-        thread = threading.Thread(
-            target=_process_item_in_thread,
-            args=(self.env.cr.dbname, queue_item_id),
-            name=f'button_action_queue_{queue_item_id}',
-            daemon=True,
-        )
-        thread.start()
+        dbname = self.env.cr.dbname
+        _ensure_pool(dbname)
+        _work_queue.put((dbname, queue_item_id))
 
     def action_process_async(self):
         """Start async processing thread(s) for pending queue records."""
@@ -263,17 +344,23 @@ class QueueButtonAction(models.Model):
         except Exception:
             err = traceback.format_exc()
             _logger.error('Queue button action %s failed:\n%s', self.id, err)
+            exc = sys.exc_info()[1]
+            if isinstance(exc, (UserError, ValidationError, AccessError, MissingError)):
+                short = str(exc)[:500]
+            else:
+                short = _('An unexpected error occurred. Contact an administrator.')
             self.env.cr.rollback()
             self.sudo().write({
                 'state': 'failed',
-                'error_message': err,
+                'error_message': short,
+                'error_traceback': err,
                 'progress': 0,
                 'progress_message': False,
             })
             self._notify_failure(err)
 
     def _run_method(self):
-        """Reproduce the original RPC call under the requesting user.
+        """Reproduce the original RPC call under the requesting user (no sudo).
 
         Injects ``queue_action_id`` into the context so the executing method
         can optionally call :meth:`update_progress` to report progress::
@@ -282,15 +369,36 @@ class QueueButtonAction(models.Model):
             if queue_id:
                 self.env['queue.button.action'].browse(queue_id).update_progress(50, "Halfway")
         """
-        ctx = dict(self.env.context, queue_action_id=self.id)
-        env = self.env(user=self.user_id.id, context=ctx)
-        if self.queue_type == 'server_action' and self.server_action_id:
-            ctx = json.loads(self.context_json) if self.context_json else {}
-            action = env['ir.actions.server'].with_context(**ctx).browse(self.server_action_id.id)
+        user = self.user_id
+        if not user or not user.active or user.id == odoo.SUPERUSER_ID:
+            raise AccessError(_('The requesting user cannot run queued actions.'))
+        Config = self.env['button.action.queue'].sudo()
+        if self.queue_type == 'server_action':
+            if not (self.server_action_id and Config.is_server_action_queued(self.server_action_id.id)):
+                raise AccessError(_('This server action is no longer configured for background queuing.'))
+            ctx = _sanitize_context(json.loads(self.context_json) if self.context_json else {})
+            ctx['queue_action_id'] = self.id
+            env = self.env(user=user.id, context=ctx)
+            action = env['ir.actions.server'].browse(self.server_action_id.id)
+            action.check_access('read')
+            if action.groups_id and not (action.groups_id & env.user.groups_id):
+                raise AccessError(_('You are not allowed to run this server action.'))
             return action.run()
+
+        if not Config.is_queued(self.model_name, self.action_name):
+            raise AccessError(_('This action is no longer configured for background queuing.'))
         args = json.loads(self.args_json) if self.args_json else []
         kwargs = json.loads(self.kwargs_json) if self.kwargs_json else {}
-        return call_kw(env[self.model_name], self.action_name, args, kwargs)
+        if not isinstance(args, list) or not isinstance(kwargs, dict):
+            raise ValidationError(_('Invalid stored call arguments.'))
+        ctx = _sanitize_context(dict(self.env.context))
+        ctx.update(_sanitize_context(kwargs.pop('context', None)))
+        ctx['queue_action_id'] = self.id
+        kwargs['context'] = ctx
+        env = self.env(user=user.id, context=ctx)
+        Model = env[self.model_name]
+        get_public_method(Model, self.action_name)
+        return call_kw(Model, self.action_name, args, kwargs)
 
     def _process_action_result(self, result):
         """If the action returned a report/download action, render and store it as an attachment."""
@@ -303,7 +411,8 @@ class QueueButtonAction(models.Model):
             self._handle_act_url_result(result)
 
     def _generate_report_attachment(self, action):
-        """Render the report described by *action* and save it as an ir.attachment."""
+        """Render the report described by *action* as the requesting user and
+        save it as an ir.attachment."""
         report_name = action.get('report_name')
         if not report_name:
             return
@@ -311,7 +420,7 @@ class QueueButtonAction(models.Model):
         # Resolve res_ids from action or fall back to the original call args
         res_ids = (
             action.get('res_ids')
-            or action.get('context', {}).get('active_ids')
+            or (action.get('context') or {}).get('active_ids')
             or []
         )
         if not res_ids:
@@ -322,15 +431,26 @@ class QueueButtonAction(models.Model):
                 res_ids = []
 
         try:
-            report = self.env['ir.actions.report']._get_report_from_name(report_name)
+            if not isinstance(res_ids, list) or not all(isinstance(i, int) for i in res_ids):
+                _logger.warning('Invalid res_ids for report %s on queue item %s', report_name, self.id)
+                return
+            env = self.env(user=self.user_id.id)
+            Report = env['ir.actions.report']
+            report = Report._get_report_from_name(report_name)
             if not report:
                 _logger.warning('Report not found: %s', report_name)
                 return
+            if report.groups_id and not (report.groups_id & env.user.groups_id):
+                _logger.warning('User %s may not run report %s', env.uid, report_name)
+                return
+            if report.model and res_ids:
+                records = env[report.model].browse(res_ids)
+                if len(records.exists()) != len(set(res_ids)):
+                    raise MissingError(_('Some report records no longer exist.'))
+                records.check_access('read')
 
             # _render is @api.model: first arg is report_ref, not called on record
-            content, file_ext = self.env['ir.actions.report'].sudo()._render(
-                report_name, res_ids, data=action.get('data')
-            )
+            content, file_ext = Report._render(report_name, res_ids, data=action.get('data'))
             mimetype = _REPORT_MIME_TYPES.get(file_ext, 'application/octet-stream')
             filename = f'{report.name}.{file_ext}'
 
@@ -357,13 +477,14 @@ class QueueButtonAction(models.Model):
         """Handle ir.actions.act_url results that serve a binary from a model field.
 
         Supports the /web/content/?model=X&id=Y&field=Z&filename_field=W pattern
-        produced by wizards that store the file in a Binary field and return a
-        download URL instead of going through ir.actions.report.
+        produced by wizards that store the file in a Binary field.  The record
+        is read as the requesting user (no sudo) and only records tied to this
+        run are accepted: a transient record created by that user, or a record
+        of the queued model that was among the call's own record ids.
         """
         url = action.get('url', '')
         try:
             parsed = urlparse(url)
-            # Support both /web/content/<id> and /web/content/?...
             params = parse_qs(parsed.query)
             model = (params.get('model') or [None])[0]
             rec_id = (params.get('id') or [None])[0]
@@ -374,26 +495,51 @@ class QueueButtonAction(models.Model):
                 _logger.debug('act_url result has no parseable model/id/field — skipping: %s', url)
                 return
 
-            record = self.env[model].sudo().browse(int(rec_id))
-            if not record.exists():
+            env = self.env(user=self.user_id.id)
+            if model not in env:
+                return
+            Model = env[model]
+            rec_id = int(rec_id)
+            if field not in Model._fields or Model._fields[field].type != 'binary':
+                _logger.warning('act_url field %s on %s is not a binary field', field, model)
+                return
+            if filename_field and (
+                filename_field not in Model._fields or Model._fields[filename_field].type != 'char'
+            ):
+                filename_field = None
+
+            record = Model.browse(rec_id).exists()
+            if not record:
                 _logger.warning('act_url record %s(%s) no longer exists', model, rec_id)
                 return
+            record.check_access('read')
 
-            binary_data = getattr(record, field, None)
+            if Model._transient:
+                allowed = record.create_uid.id == env.uid
+            else:
+                try:
+                    args = json.loads(self.args_json) if self.args_json else []
+                    queued_ids = args[0] if args and isinstance(args[0], list) else []
+                except Exception:
+                    queued_ids = []
+                allowed = model == self.model_name and rec_id in queued_ids
+            if not allowed:
+                _logger.warning(
+                    'act_url %s(%s) is not tied to queue item %s — refused', model, rec_id, self.id,
+                )
+                return
+
+            binary_data = record[field]
             if not binary_data:
                 _logger.warning('act_url field %s on %s(%s) is empty', field, model, rec_id)
                 return
 
-            filename = (getattr(record, filename_field, None) if filename_field else None) or f'report_{self.id}'
-            mimetype, _ = mimetypes.guess_type(filename)
+            filename = (record[filename_field] if filename_field else None) or f'report_{self.id}'
+            mimetype, _enc = mimetypes.guess_type(filename)
             mimetype = mimetype or 'application/octet-stream'
 
             # fields.Binary ORM reads return already-base64-encoded data.
-            # bytes → decode to str; str → use as-is. Never re-encode.
-            if isinstance(binary_data, bytes):
-                datas = binary_data.decode()
-            else:
-                datas = binary_data
+            datas = binary_data.decode() if isinstance(binary_data, bytes) else binary_data
 
             attachment = self.env['ir.attachment'].sudo().create({
                 'name': filename,

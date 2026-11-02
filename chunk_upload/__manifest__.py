@@ -17,6 +17,7 @@ Endpoints:
     'depends': ['base', 'mail', 'web', 'base_import'],
     'data': [
         'security/ir.model.access.csv',
+        'security/security.xml',
         'data/system_parameters.xml',
         'data/cron.xml',
     ],

@@ -5,6 +5,7 @@
         id="menu_button_action_queue_root"
         name="Action Queue"
         parent="base.menu_administration"
+        groups="base.group_system"
         sequence="100"/>
 
     <menuitem

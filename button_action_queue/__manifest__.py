@@ -22,6 +22,8 @@ Features:
     'depends': ['web', 'mail', 'bus'],
     'data': [
         'security/ir.model.access.csv',
+        'security/security.xml',
+        'data/system_parameters.xml',
         'data/mail_template_data.xml',
         'views/button_action_queue_views.xml',
         'views/menu_views.xml',

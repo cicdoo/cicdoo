@@ -104,12 +104,13 @@ class BaseImportImport(models.TransientModel):
     # ------------------------------------------------------------------
 
     @api.model
-    @tools.ormcache('model', 'depth', 'self.env.lang')
+    @tools.ormcache('model', 'depth', 'self.env.lang', 'self.env.uid')
     def get_fields_tree(self, model, depth=FIELDS_RECURSION_LIMIT):
         """Cached wrapper around the parent implementation.
 
-        The tree depends only on model name, recursion depth, and user language.
-        It is identical across users so a single cache entry covers all sessions.
+        The tree comes from fields_get, which hides fields restricted by
+        ``groups=``; it therefore depends on the user as well as on model,
+        recursion depth and language, and the cache is keyed by uid too.
         Odoo clears the cache automatically on module install / update.
         """
         return super().get_fields_tree(model, depth)

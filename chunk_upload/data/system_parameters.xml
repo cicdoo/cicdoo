@@ -21,4 +21,24 @@
         <field name="value">1024</field>
     </record>
 
+    <record id="param_chunk_upload_max_chunks" model="ir.config_parameter">
+        <field name="key">chunk_upload.max_chunks</field>
+        <field name="value">1000</field>
+    </record>
+
+    <record id="param_chunk_upload_max_chunk_mb" model="ir.config_parameter">
+        <field name="key">chunk_upload.max_chunk_mb</field>
+        <field name="value">128</field>
+    </record>
+
+    <record id="param_chunk_upload_max_total_mb" model="ir.config_parameter">
+        <field name="key">chunk_upload.max_total_mb</field>
+        <field name="value">2048</field>
+    </record>
+
+    <record id="param_chunk_upload_max_sessions_per_user" model="ir.config_parameter">
+        <field name="key">chunk_upload.max_sessions_per_user</field>
+        <field name="value">5</field>
+    </record>
+
 </odoo>

@@ -129,6 +129,7 @@
                     </group>
                     <group string="Error Details" invisible="not error_message">
                         <field name="error_message" nolabel="1" readonly="1"/>
+                        <field name="error_traceback" nolabel="1" readonly="1" groups="base.group_system"/>
                     </group>
                 </sheet>
             </form>

@@ -1,6 +1,5 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
-access_model_actions_user,model.actions user,button_action_queue.model_model_actions,base.group_user,1,1,1,1
-access_button_action_queue_user,button.action.queue user,button_action_queue.model_button_action_queue,base.group_user,1,0,0,0
+access_model_actions_manager,model.actions manager,button_action_queue.model_model_actions,base.group_system,1,1,1,1
 access_button_action_queue_manager,button.action.queue manager,button_action_queue.model_button_action_queue,base.group_system,1,1,1,1
-access_queue_button_action_user,queue.button.action user,button_action_queue.model_queue_button_action,base.group_user,1,0,1,0
+access_queue_button_action_user,queue.button.action user,button_action_queue.model_queue_button_action,base.group_user,1,0,0,0
 access_queue_button_action_manager,queue.button.action manager,button_action_queue.model_queue_button_action,base.group_system,1,1,1,1
