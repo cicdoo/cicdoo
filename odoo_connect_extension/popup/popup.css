@@ -46,3 +46,18 @@ details.quick summary{cursor:pointer;color:var(--accent-2);font-weight:600}
 .skel{height:44px;border-radius:8px;margin-bottom:6px;background:linear-gradient(90deg,var(--line),var(--card),var(--line));background-size:200% 100%;animation:sh 1.2s infinite}
 @keyframes sh{to{background-position:-200% 0}}
 .empty{text-align:center;padding:30px 10px;color:var(--muted)}.empty svg{opacity:.5;margin-bottom:6px}
+/* Searchable combo boxes */
+.combo{position:relative;display:flex;flex-wrap:wrap;gap:4px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 4px;min-width:0}
+.combo input{flex:1;min-width:70px;border:0;background:transparent;padding:3px 4px;outline:none}
+.combo:focus-within{outline:2px solid var(--accent-2);outline-offset:1px}
+.combo-list{position:absolute;left:0;right:0;top:100%;z-index:20;margin:2px 0 0;padding:2px;list-style:none;max-height:160px;overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.2)}
+.combo.up .combo-list{top:auto;bottom:100%;margin:0 0 2px}
+.combo-item{padding:5px 8px;border-radius:4px;cursor:pointer}
+.combo-item:hover,.combo-item.active{background:var(--accent);color:#fff}
+.combo-empty{padding:5px 8px;color:var(--muted)}.combo-error{color:var(--err)}
+.combo-chip{display:inline-flex;align-items:center;gap:2px;background:var(--theirs);border-radius:999px;padding:0 4px 0 8px;font-size:11px}
+.combo-x,.combo-clear{border:0;background:none;color:var(--muted);cursor:pointer;padding:0 4px;font-size:14px;line-height:1}
+.combo-x:hover,.combo-clear:hover{color:var(--err)}
+.combo.compact{width:110px;flex:none}.combo.compact input{min-width:0;width:100%}
+.filters>div{flex:1;min-width:0}
+form.add .field{flex:1 1 100%;min-width:0}

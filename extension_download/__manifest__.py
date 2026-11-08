@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 {
     'name': 'Extension Download',
-    'version': '20.0.1.1.0',
+    'version': '20.0.1.1.1',
     'summary': 'Public download page and changelog for the Odoo Connect Chrome extension',
     'author': 'CICDoo',
     'license': 'LGPL-3',
@@ -14,6 +14,7 @@
         'views/templates.xml',
         'data/release_1_0_0.xml',
         'data/release_1_1_0.xml',
+        'data/release_1_1_1.xml',
     ],
     'installable': True,
 }

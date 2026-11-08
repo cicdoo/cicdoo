@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Odoo Connect",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Projects, tasks, channels and chats for any Odoo server, with multi-database support.",
   "permissions": ["storage", "alarms", "notifications"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],

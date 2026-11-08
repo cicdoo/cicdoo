@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="release_1_1_1" model="extension.release">
+        <field name="version">1.1.1</field>
+        <field name="release_date">2026-11-08</field>
+        <field name="is_published" eval="True"/>
+        <field name="package_filename">odoo_connect_extension-1.1.1.zip</field>
+        <field name="package" type="base64" file="extension_download/static/odoo_connect_extension-1.1.1.zip"/>
+        <field name="changelog"><![CDATA[<ul><li>All relational fields are now searchable combo boxes that fetch from Odoo as you type; assignees and tags can be set when creating a task.</li></ul>]]></field>
+    </record>
+</odoo>

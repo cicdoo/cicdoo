@@ -12,3 +12,8 @@ class TestDownload(HttpCase):
         self.assertEqual(self.url_open('/odoo-extension').status_code, 200)
         self.assertEqual(self.url_open(f'/odoo-extension/download/{pub.id}').status_code, 200)
         self.assertEqual(self.url_open(f'/odoo-extension/download/{unpub.id}').status_code, 404)
+
+    def test_latest_release_is_1_1_1(self):
+        rel = self.env.ref('extension_download.release_1_1_1')
+        self.assertEqual(rel.version, '1.1.1')
+        self.assertTrue(rel.is_published)
