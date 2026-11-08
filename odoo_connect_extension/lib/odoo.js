@@ -33,7 +33,14 @@ async function errorFrom(resp) {
 }
 
 // kwargs may contain positional args as `args` for call_kw fallback.
+const ID_METHODS = new Set(['write', 'read', 'message_post']);
+function checkIds(method, args) {
+  if (!ID_METHODS.has(method) || !Array.isArray(args[0])) return;
+  if (!args[0].length || args[0].some((i) => !i)) throw new OdooError('Invalid record id');
+}
+
 export async function call(conn, model, method, args = [], kwargs = {}) {
+  checkIds(method, args);
   const base = baseUrl(conn);
   if (conn.useJson2 !== false) {
     const headers = {Authorization: `bearer ${conn.apiKey}`};
@@ -96,3 +103,6 @@ export function hostPattern(url) {
   const u = new URL(url);
   return `${u.protocol}//${u.host}/*`;
 }
+
+export const m2oId = (v) => (v && typeof v === 'object') ? (Array.isArray(v) ? v[0] : v.id) : (v || null);
+export const m2oName = (v) => (v && typeof v === 'object') ? (Array.isArray(v) ? v[1] : v.display_name) : '';

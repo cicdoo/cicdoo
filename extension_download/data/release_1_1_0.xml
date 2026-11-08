@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="release_1_1_0" model="extension.release">
+        <field name="version">1.1.0</field>
+        <field name="release_date">2026-11-08</field>
+        <field name="is_published" eval="True"/>
+        <field name="package_filename">odoo_connect_extension-1.1.0.zip</field>
+        <field name="package" type="base64" file="extension_download/static/odoo_connect_extension-1.1.0.zip"/>
+        <field name="changelog"><![CDATA[<ul><li>New look: refreshed layout, light and dark theme, avatars, badges and loading/empty states.</li><li>Chats: direct messages and group chats in Discuss, with proper names, unread counts and desktop notifications.</li><li>Fixed task creation failing with a server error when no project is selected (tasks can now be created without a project).</li></ul>]]></field>
+    </record>
+</odoo>

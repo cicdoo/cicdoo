@@ -20,8 +20,9 @@
                     <h2>Features</h2>
                     <ul>
                         <li><b>Projects</b>: browse projects with their task counts.</li>
-                        <li><b>Tasks</b>: your tasks, quick-create, change stage.</li>
-                        <li><b>Discuss</b>: channels and direct messages, unread badge, read and post.</li>
+                        <li><b>Tasks</b>: your tasks, quick-create (with or without a project), filter and change stage.</li>
+                        <li><b>Discuss</b>: channels, direct messages and group chats, unread badge and notifications, read and reply.</li>
+                        <li><b>Refreshed UI</b>: clean cards, light and dark theme, avatars and unread badges.</li>
                         <li><b>Multi-database</b>: save several servers/databases and switch between them.</li>
                     </ul>
                     <h2>Install</h2>

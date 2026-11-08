@@ -1,30 +1,32 @@
 import {listConnections} from './lib/storage.js';
-import {call} from './lib/odoo.js';
+import {listConversations, loadMessages} from './lib/discuss.js';
 
 const ALARM = 'odoo-poll';
 chrome.runtime.onInstalled.addListener(() => chrome.alarms.create(ALARM, {periodInMinutes: 1}));
 chrome.runtime.onStartup.addListener(() => chrome.alarms.create(ALARM, {periodInMinutes: 1}));
 
+const strip = (h) => (h || '').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+
 async function pollOne(conn, state) {
-  const members = await call(conn, 'discuss.channel.member', 'search_read', [],
-    {domain: [['is_self', '=', true]], fields: ['channel_id', 'message_unread_counter'], limit: 100});
-  // many2one comes back as [id, name] (call_kw) or {id, display_name} (JSON-2)
-  const channels = members.map((m) => ({
-    id: m.channel_id?.id ?? m.channel_id?.[0] ?? m.channel_id,
-    name: m.channel_id?.display_name ?? m.channel_id?.[1] ?? 'Discuss',
-    message_unread_counter: m.message_unread_counter,
-  }));
+  const convs = await listConversations(conn);
   const counts = {};
   let total = 0;
-  for (const c of channels) {
-    counts[c.id] = c.message_unread_counter || 0;
-    total += counts[c.id];
-    const prev = state[conn.id]?.[c.id] ?? counts[c.id];
-    if (counts[c.id] > prev) {
+  for (const c of convs) {
+    counts[c.id] = c.unread;
+    total += c.unread;
+    const prev = state[conn.id]?.[c.id] ?? c.unread;
+    if (c.unread > prev) {
+      let message = `${c.unread - prev} new message(s)`;
+      if (c.isChat) {
+        try {
+          const last = (await loadMessages(conn, c.id, 1))[0];
+          if (last) message = `${last.author ? last.author + ': ' : ''}${strip(last.body).slice(0, 120)}`;
+        } catch (e) { /* keep generic text */ }
+      }
       chrome.notifications.create(`${conn.id}:${c.id}:${Date.now()}`, {
         type: 'basic', iconUrl: 'icons/icon128.png',
-        title: `${conn.name} · ${c.name}`,
-        message: `${counts[c.id] - prev} new message(s)`,
+        title: c.isChat ? `${conn.name} · ${c.title}` : `${conn.name} · #${c.title}`,
+        message,
       });
     }
   }

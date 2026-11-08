@@ -1,6 +1,6 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Odoo Connect settings</title>
-<style>body{font:14px system-ui;max-width:640px;margin:20px auto}label{display:block;margin:8px 0}input{width:100%;padding:4px}li{margin:4px 0}.ok{color:green}.ko{color:#b00}</style></head>
+<link rel="stylesheet" href="options.css"></head>
 <body><h1>Odoo Connect</h1>
 <h2>Connections</h2><ul id="list"></ul>
 <h2 id="ft">Add connection</h2>
@@ -11,6 +11,6 @@
 <button type="button" id="detect">Detect databases</button>
 <label>Login<input name="login" required></label>
 <label>API key (Preferences → Account Security → New API Key)<input name="apiKey" type="password"></label>
-<button type="button" id="test">Test connection</button> <button>Save</button>
+<div class="actions"><button type="button" id="test">Test connection</button> <button class="primary">Save</button></div>
 <p id="status"></p></form>
 <script type="module" src="options.js"></script></body></html>

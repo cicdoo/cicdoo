@@ -14,7 +14,7 @@ async function ensureHost(url) {
 async function refresh() {
   const all = await listConnections();
   const ul = document.getElementById('list');
-  ul.innerHTML = all.map((c) => `<li>${esc(c.name)} — ${esc(c.url)} [${esc(c.db || '?')}]
+  ul.innerHTML = all.map((c) => `<li class="conn"><span class="dot"></span><span class="grow">${esc(c.name)}<small>${esc(c.url)} · ${esc(c.db || '?')}</small></span>
     <button data-edit="${esc(c.id)}">Edit</button> <button data-use="${esc(c.id)}">Use</button> <button data-del="${esc(c.id)}">Delete</button></li>`).join('');
   ul.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => {
     const c = all.find((x) => x.id === b.dataset.edit);
