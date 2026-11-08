@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form_extension" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.extension.download</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="website.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//app[@name='website']" position="inside">
+                    <block title="Chrome extension">
+                        <setting string="Chrome Web Store URL" help="Leave empty to hide the Web Store button.">
+                            <field name="chrome_web_store_url"/>
+                        </setting>
+                    </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

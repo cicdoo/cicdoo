@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="page" name="Odoo Connect extension page">
+        <t t-call="website.layout">
+            <div id="wrap" class="oe_structure">
+                <section class="py-5 text-center bg-light">
+                    <div class="container">
+                        <h1>Odoo Connect for Chrome</h1>
+                        <p class="lead">Projects, tasks and Discuss from your browser toolbar, across all your Odoo databases.</p>
+                        <t t-if="latest">
+                            <a class="btn btn-primary btn-lg" t-attf-href="/odoo-extension/download/#{latest.id}">
+                                Download .zip (load unpacked) · v<t t-out="latest.version"/>
+                            </a>
+                        </t>
+                        <t t-else=""><p class="text-muted">No release published yet.</p></t>
+                        <a t-if="store_url" class="btn btn-outline-primary btn-lg ms-2" t-att-href="store_url">Chrome Web Store</a>
+                    </div>
+                </section>
+                <section class="container py-5">
+                    <h2>Features</h2>
+                    <ul>
+                        <li><b>Projects</b>: browse projects with their task counts.</li>
+                        <li><b>Tasks</b>: your tasks, quick-create, change stage.</li>
+                        <li><b>Discuss</b>: channels and direct messages, unread badge, read and post.</li>
+                        <li><b>Multi-database</b>: save several servers/databases and switch between them.</li>
+                    </ul>
+                    <h2>Install</h2>
+                    <ol>
+                        <li>Download and unzip the package.</li>
+                        <li>Open <code>chrome://extensions</code> and enable Developer mode.</li>
+                        <li>Click "Load unpacked" and select the unzipped folder.</li>
+                        <li>Open the extension settings and add a connection (URL, database, login, API key).</li>
+                    </ol>
+                    <h2>API key</h2>
+                    <p>In Odoo, open Preferences → Account Security → New API Key, and paste it in the extension settings.</p>
+                </section>
+                <section class="container pb-5" id="changelog">
+                    <h2>Changelog</h2>
+                    <t t-foreach="releases" t-as="rel">
+                        <div class="mb-4">
+                            <h4>v<t t-out="rel.version"/> <small class="text-muted" t-out="rel.release_date"/></h4>
+                            <div t-field="rel.changelog"/>
+                        </div>
+                    </t>
+                </section>
+            </div>
+        </t>
+    </template>
+</odoo>

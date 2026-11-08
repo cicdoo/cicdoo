@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="release_1_0_0" model="extension.release">
+        <field name="version">1.0.0</field>
+        <field name="release_date">2026-11-08</field>
+        <field name="is_published" eval="True"/>
+        <field name="package_filename">odoo_connect_extension-1.0.0.zip</field>
+        <field name="package" type="base64" file="extension_download/static/odoo_connect_extension-1.0.0.zip"/>
+        <field name="changelog"><![CDATA[<ul><li>Initial release.</li><li>Projects, tasks and Discuss.</li><li>Multi-database connections with API key authentication.</li></ul>]]></field>
+    </record>
+</odoo>

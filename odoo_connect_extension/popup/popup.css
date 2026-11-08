@@ -1,0 +1,11 @@
+body{width:380px;min-height:300px;margin:0;font:13px system-ui,sans-serif;color:#222}
+header{display:flex;gap:8px;padding:8px;background:#714b67;align-items:center}
+header select{flex:1}header a{color:#fff}
+nav{display:flex}nav button{flex:1;padding:8px;border:0;background:#eee;cursor:pointer}
+nav button.active{background:#fff;border-bottom:2px solid #714b67;font-weight:600}
+main{padding:8px}#error{background:#fdd;color:#900;padding:8px}
+.row{padding:6px 0;border-bottom:1px solid #eee;display:flex;gap:6px;align-items:center}
+.row .grow{flex:1}.badge{background:#714b67;color:#fff;border-radius:10px;padding:0 7px;font-size:11px}
+.msg{padding:4px 0}.msg small{color:#777}
+form{display:flex;gap:4px;margin:6px 0}form input{flex:1}
+.muted{color:#777}
