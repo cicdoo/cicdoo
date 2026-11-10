@@ -15,3 +15,10 @@ class ResConfigSettings(models.TransientModel):
         config_parameter='session_ip_binding.mode',
         default='exact',
     )
+    session_ip_binding_connect_as_ttl_hours = fields.Integer(
+        string="Connect As session lifetime (hours)",
+        config_parameter='session_ip_binding.connect_as_ttl_hours',
+        default=24,
+        help="A CICDoo Connect As session is logged out this many hours after "
+             "it was opened, whatever its activity. 0 = no limit.",
+    )
