@@ -31,19 +31,6 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="col-12 col-lg-6 o_setting_box"
-                             attrs="{'invisible': [('session_ip_binding_enabled', '=', False)]}">
-                            <div class="o_setting_left_pane"/>
-                            <div class="o_setting_right_pane">
-                                <label for="session_ip_binding_connect_as_ttl_hours"/>
-                                <div class="text-muted">
-                                    CICDoo Connect As sessions are logged out this many hours after they were opened. 0 = no limit.
-                                </div>
-                                <div class="content-group">
-                                    <field name="session_ip_binding_connect_as_ttl_hours" class="mt8"/>
-                                </div>
-                            </div>
-                        </div>
                     </div>
                 </div>
             </xpath>

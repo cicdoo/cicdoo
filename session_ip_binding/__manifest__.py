@@ -3,7 +3,7 @@
     'summary': "Bind user sessions to the IP address they were created from",
     'author': "CICDoo",
     'category': 'Technical',
-    'version': '15.0.1.0.1',
+    'version': '15.0.1.0.2',
     'license': 'LGPL-3',
     'depends': ['base', 'web'],
     'data': [

@@ -8,8 +8,4 @@
         <field name="key">session_ip_binding.mode</field>
         <field name="value">exact</field>
     </record>
-    <record id="param_connect_as_ttl_hours" model="ir.config_parameter">
-        <field name="key">session_ip_binding.connect_as_ttl_hours</field>
-        <field name="value">24</field>
-    </record>
 </odoo>
