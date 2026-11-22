@@ -9,6 +9,7 @@ Date: 2026-11-22. Nature: **static analysis only**. Upstream code was not modifi
 * The confirmed upstream issues are mostly **per-record queries inside `_compute_*` methods** (N+1), **un-limited `search([])`**, and **`search_count(...) > 0` existence checks**. Each is small on its own. They matter on large tables or on multi-record reads (list views, exports, imports, mass actions).
 * The customer addons are in good shape. `session_db` and `s3_filestore` use set-based SQL and batch loops. The only actionable items are low-risk (section 7).
 * This instance has only **20 installed modules** (`web*`, `base`, `bus`, `iap`, `auth_*`, `html_editor`, `api_doc`, `rpc`, and a few others), so almost all upstream findings below are **latent**: they apply only once the module is installed. The `account`, `stock`, `crm`, `point_of_sale`, `mail`, `project`, `website` and `product` modules are not installed here.
+* **External calls (section 11).** A separate scan of HTTP, SMTP, S3, subprocess, socket and `sleep` calls found about 360 network call sites in `ce`/`ee`. **31 have no visible `timeout=`** (13 in `ce`, 18 in `ee`; some pass it through `**kwargs`, so this is an upper bound). Eight of those sit in controllers or controller helpers. On this instance (`workers = 2`, `limit_time_real = 240`, `max_cron_threads = 1`) one hung call holds half the HTTP capacity. Two customer-addon items matter: `pos_elavon` blocks a worker up to 120 s per card payment (by design), and the `odoo_partner_scraper` cron tick can run longer than `limit_time_real_cron` in a worst case. No customer addon is installed on this DB.
 * The Odoo log has no slow-query or slow-request warnings. `pg_stat_statements` is not installed (extensions: `plpgsql`, `pg_trgm`), so no query statistics were available. The DB is 24 MB, so timings here are not representative.
 
 ## 2. Methodology and limits
@@ -17,6 +18,7 @@ Date: 2026-11-22. Nature: **static analysis only**. Upstream code was not modifi
 2. Grep scans over JS/XML for `setInterval`, `t-foreach` without `t-key`, and RPC awaits inside `for`.
 3. Hand review of the sites listed in section 3, then ranking by frequency, data size and whether the path is interactive.
 4. Instance cross-check: installed modules, Odoo log, Postgres FK/index catalog.
+5. External-call scan (section 11): `/tmp/extscan/ext.py` (not committed), an AST walk over `ce`, `ee` and the 8 customer addons, skipping `tests/`, `migrations/`, `upgrades/`, `demo/`, `static/`, `iot_drivers/` and `test_*`. Method, classes and counts are in section 11.
 
 Limits:
 * The AST scan treats the iterable of a `for`/comprehension as "inside the loop". Many hits (for example `for a, n in env[...]._read_group(...)`) are **false positives** (the query runs once). That is why raw counts are far above confirmed findings.
@@ -127,6 +129,8 @@ No customer-addon code was changed. The items above are low-risk and not worth t
 * `project/controllers/portal.py:398`: uses `limit=1`.
 * `.filtered(lambda ...)`: in-memory, fine except on very large recordsets.
 * `l10n_my_edi` and `l10n_vn_edi_viettel` `sleep`: documented API rate limits (P-19), acceptable in a cron.
+* External-call scan (section 11): `bus/websocket.py` and `bus/models/bus.py:320` sleeps run in the websocket/bus thread, not a request worker. `service/server.py` sleeps are process supervision. `ir_mail_server.py:500,502` set `SMTP_TIMEOUT = 60`. `l10n_be_hr_payroll/models/utils.py` passes `timeout=10` and `banner_timeout=5` to paramiko (the AST scan flagged it only because the call is `connect(...)`, not `SSHClient(...)`). `ksef_api_service.py:57` sets the timeout with `kwargs.setdefault`. `auth_timeout` `session.get` is a dict lookup, not HTTP. `urllib.parse.*` hits are string helpers.
+* `pos_elavon` sync card call, S3 filestore boto3 config and `session_db` pool use are by design (details and caveats in section 11.3).
 
 ## 9. Prioritised roadmap
 
@@ -139,6 +143,7 @@ Upstream code under `/opt/odoo/ce` and `/opt/odoo/ee` must not be edited. Delive
 5. Finish the front end review (P-25) with a real parser: XML `t-foreach` without `t-key` across an element, and `setInterval` without `clearInterval` in `onWillUnmount`/`useExternalListener`.
 6. Customer addons: batch the `_get_tags` lookup in `odoo_partner_scraper` when volume grows, and monitor `db_maxconn` for `session_db`.
 7. Re-run this scan after each Odoo update.
+8. **External calls (section 11), in order:** (a) before installing `payment_*`, `delivery_*`, `social_*`, `website` or `l10n_*` EDI modules, review P-27 to P-43 and add `timeout=(connect, read)` through an override or a patch to Odoo; (b) P-27 and P-29 first, because `web_unsplash` and `html_editor` are installed here; (c) give `odoo_partner_scraper` a time budget per cron tick and commit after each detail page (P-46); (d) lower the S3 request-path `read_timeout` and `max_retries` (P-45); (e) raise `workers` (or run the POS terminal calls on a separate pool) before going live with `pos_elavon` (P-44); (f) set `mail_notify_force_send = False` where mail volume is high (P-42).
 
 ## 10. Verification performed
 
@@ -146,3 +151,102 @@ Upstream code under `/opt/odoo/ce` and `/opt/odoo/ee` must not be edited. Delive
 * The other entries (P-09, P-11, P-12, P-16, P-18, P-19, P-21, P-22, P-24 to P-26) were identified from the scan output and the matching source line only. They were not read in full or timed, so treat them as likely, not confirmed.
 * No customer addon changed, so no restart was needed.
 * `git status` shows changes only under `/opt/odoo/addons`.
+* Section 11 verification: see 11.6.
+
+## 11. External calls and blocking operations
+
+Nature: **static analysis, no runtime profiling.** I made **no external requests** (no HTTP, SMTP, S3 or socket call) while producing this section. Timeouts below are read from source, not measured.
+
+### 11.1 Method
+
+* `/tmp/extscan/ext.py` (not committed) parses every `.py` file in `ce`, `ee` and the 8 customer addons with `ast`, skipping `tests/`, `migrations/`, `upgrades/`, `demo/`, `static/`, `iot_drivers/` and `test_*`. It detects `requests.*` and session calls, `urlopen`, `http.client`, `smtplib`, `imaplib`/`poplib`, `socket`, `subprocess`, `boto3`, `paramiko`, `ftplib`, `ldap`, and `time.sleep`. It records the `timeout=` keyword if present and classifies the enclosing function.
+* **Reachability classes** (from decorators, file path and function name only; the scan does not follow callers):
+  * **controller**: `@http.route` or a file under `controllers/`. Worst case: the worker is held for the whole call.
+  * **compute / onchange / ORM override / button**: blocks the user, and holds the request transaction and any row locks taken so far.
+  * **cron**: lower risk, but it can exceed `limit_time_real_cron` and, with `max_cron_threads = 1`, it delays every other cron.
+  * **mail**: `ir.mail_server` and mail queue, checked separately.
+  * **method**: a helper whose caller was not resolved (about 75% of hits). These are *likely*, not confirmed, until the caller is read.
+* Excluded as offline or test-only: `iot_drivers`, `iot_handlers`, `setup/`, `doc/`, tests, migrations. After removing `urllib.parse` string helpers and `session.get` dict lookups, the scan counted:
+
+| | ce | ee | customer |
+|---|---|---|---|
+| call sites (network, subprocess, sleep) | 175 | 211 | 8 |
+| network call sites | 145 | 208 | 4 |
+| network sites with no visible `timeout=` | 13 | 18 | 1 |
+| `time.sleep` | 20 | 3 | 4 |
+| `subprocess` | 10 | 0 | 0 |
+| network sites in controllers or controller helpers | 17 | 19 | 0 |
+| in compute / onchange | 1 | 6 | 0 |
+| in button actions | 5 | 8 | 0 |
+| in cron | 1 | 1 | 0 |
+
+"No visible `timeout=`" is an upper bound: a timeout passed through `**kwargs` or set with `setdefault` is invisible to the scan (for example `l10n_pl_edi/tools/ksef_api_service.py:57` and `l10n_es_edi_tbai_document.py:205`). A retry loop with `sleep` is flagged separately.
+
+### 11.2 What would block on this instance
+
+From `/opt/odoo/odoo.conf`:
+
+* `workers = 2`: two HTTP worker processes. **Two simultaneous slow external calls stop all non-gevent HTTP traffic.** `gevent_port = 8072` serves only the bus/websocket.
+* `limit_time_real = 240`, `limit_time_cpu = 120`: a request is killed at 240 s of wall time. Any call with a longer timeout, or a retry loop that adds up to more than 240 s, ends in a killed worker, not a clean timeout error.
+* `limit_time_real_cron = 1800`, `max_cron_threads = 1`: one cron thread, killed at 30 min. A slow cron delays all others.
+* `db_maxconn = 8`: connection pool per process. Each worker holds one cursor per request; code that opens an extra cursor (`session_db`, `pos_elavon` token refresh, `s3_filestore` post-commit delete) uses a second one. With 2 workers this is 4 of 8, so fine today.
+* Only 20 modules are installed. `html_editor` and `web_unsplash` are installed, so P-27 and P-29 are live on this instance. **None of the 8 customer addons is installed** (psql check of `ir_module_module`), so section 11.3 is about code that is not running here yet.
+* Log check: `tail -n 200 /var/log/odoo/odoo.log` shows only `Force killing odoo-bin process` and `Directory does not exist: /opt/odoo/submodules` and `/opt/odoo/common` warnings from the restart at 14:45:30. No timeout, connection-refused or slow-request line. This is expected: nothing here calls out.
+
+### 11.3 Findings (P-27 onward)
+
+Severity: **High** = synchronous external call in an interactive request, compute or controller path with no timeout or a long one. **Medium** = call held inside a DB transaction, call in a compute/button with a bounded timeout, or a cron that can exceed the cron limit. **Low** = bounded, deliberate rate-limit sleeps.
+Status: **confirmed** = I read the surrounding code. **likely** = from scan output and the matching lines only.
+
+| ID | Sev | Location | Call | Timeout | Reachability | Why it blocks | Suggested fix | Status |
+|---|---|---|---|---|---|---|---|---|
+| P-27 | High | `ce/addons/web_unsplash/controllers/main.py:37,88,139` | `requests.get` (api.unsplash.com, images.unsplash.com) | none | controller (`fetch_unsplash_images`, `save_unsplash_url`, a GET per image inside a loop) | Worker held until the TCP stack gives up, then `limit_time_real` (240 s) kills it. `workers = 2`. **Module installed here.** | Override with `timeout=(3.05, 10)`; fetch images in one bounded loop with an overall deadline | confirmed |
+| P-28 | High | `ce/addons/website/controllers/main.py:848` (`seo_suggest`) | `requests.get('http://google.com/complete/search')` | none | controller | Each SEO keyword keystroke can hold a worker; plain `http://`, only `OSError` is caught | `timeout=(3.05, 5)`, plus a client-side debounce | confirmed |
+| P-29 | High | `ce/addons/html_editor/controllers/main.py:526,532` (`save_library_media`) | `requests.post` then `requests.get` per media | none | controller | N media means N+1 serial downloads, each unbounded, and the files are written in the same request. **Module installed here.** | `timeout=(3.05, 15)`; cap the number of media per call; move bulk downloads to a cron or queue | confirmed |
+| P-30 | High | `ce/addons/base_geolocalize/models/base_geocoder.py:95,157` | `requests.get` (OpenStreetMap, Google Maps) | none | method, called from partner geolocate action and batch geocoding | A rate-limited or hanging geocoder blocks a worker, and batch geocoding repeats it per partner while the transaction is open | `timeout=(3.05, 10)`; batch through a cron | likely |
+| P-31 | High | `ee/social_facebook/models/social_stream_post.py:83,153`; `social_youtube/.../social_stream_post.py:62,108`; `social_instagram/.../social_stream_post.py:106`; `social_instagram/controllers/main.py:97` | `requests.get/put/delete` | none (the sibling `requests.post` at `social_stream_post.py:151` has `timeout=5`) | method / button (comment, like, delete) and a controller helper | User clicks wait on Meta/Google; the mix of bounded and unbounded calls in one file shows the omission is accidental | Add `timeout=(3.05, 5)` everywhere | confirmed (facebook), likely (others) |
+| P-32 | Med | `ee/social_facebook/models/social_account.py:53,126`; `social_linkedin/models/social_account.py:103`; `social_instagram/models/social_account.py:50,118` | `requests.get`, 3 or more per account | 5 s | compute (`_compute_statistics*`) | A compute that makes several HTTP calls per account runs on every form or kanban read; 5 s each, per account, serial | Store the statistics and refresh from a cron; compute only reads stored values | confirmed (facebook), likely (others) |
+| P-33 | High | `ee/delivery_usps/models/usps_request.py:135,267,307`; `ee/delivery_easypost/models/easypost_request.py:31,33`; `ee/delivery_easypost/tools/main.py:41` | `requests.get/post` | none | method, called from shipping-rate lookup and label generation on sale order and picking buttons | A carrier rate request on a sale order blocks the salesperson and the worker; rates are fetched on every "Add shipping" | `timeout=(3.05, 15)`; cache rates per order lines; circuit breaker after N failures | likely (lines read, callers not traced) |
+| P-34 | High | `ee/l10n_uk_reports/models/hmrc_vat_obligation.py:78,228`; `hmrc_service.py:80` | `requests.get/post/request` | none | button (`action_submit_vat_return`) | VAT submission blocks the worker; a hang gives the user a 240 s kill and an unknown submission state | `timeout=(3.05, 30)`; record the attempt before the call and reconcile after | confirmed (:228) |
+| P-35 | High | `ee/l10n_be_intervat/controllers/main.py:77` | `requests.post` (OAuth token) | none | controller (`callback`) | OAuth callback holds a worker while the token endpoint answers | `timeout=(3.05, 10)` | confirmed |
+| P-36 | High | `ee/l10n_de_pos_cert/models/res_company.py:57,98` | `requests.post` (Fiskaly auth) | **300 s** | method on the POS path | The timeout is longer than `limit_time_real` (240 s), so the worker is killed before `requests` raises | Cap at `(3.05, 30)`; refresh the token from a cron | likely |
+| P-37 | Med | `ce/odoo/addons/base/models/ir_actions_report.py:50,500`; `98,131` | `subprocess.run` wkhtmltopdf/wkhtmltoimage (and `Popen` for version checks) | none | report rendering (button or controller) | A stuck wkhtmltopdf (for example one waiting for a remote asset) holds the worker until `limit_time_real`; PDF rendering is already CPU-heavy | Pass `timeout=` to `subprocess.run` through an override; set `report.url` to a local URL so it needs no outbound fetch | confirmed (:50) |
+| P-38 | Med | `ce/addons/auth_ldap/models/res_company_ldap.py:108` | `ldap.initialize` and a bind | none (no `OPT_NETWORK_TIMEOUT`) | login path (`_connect`) | An unreachable LDAP server blocks every login that tries LDAP. Not installed here | `connection.set_option(ldap.OPT_NETWORK_TIMEOUT, 5)` in an override | confirmed |
+| P-39 | Med | `ee/hr_expense_extract/models/hr_expense.py:198` | `time.sleep(1)` x up to 10, each followed by `_check_ocr_status()` (HTTP) | inherited | callback on mobile upload | Polls inside the request: up to 10 s of sleep plus 10 HTTP calls, with the transaction open | Return at once and let the existing cron or a client poll complete the check | confirmed |
+| P-40 | Med | `ce/addons/l10n_hu_edi/wizard/l10n_hu_edi_cancellation.py:38`; `l10n_hu_edi/models/account_move_send.py:86`; `l10n_pl_edi/models/account_move_send.py:112`; `l10n_pl_edi/tools/ksef_api_service.py:327` | `time.sleep` between status polls | n/a | button / send wizard | Sleeps while the user waits and the worker is held | Poll from a cron, show "pending" | likely |
+| P-41 | Med | `ee/sale_shopee/utils.py:137` (and `sale_amazon/utils.py:95,161,163,310,357` with 60 s) | `requests.request` | none (Shopee); 60 s (Amazon) | method, called from sync crons and from buttons | Shopee call is unbounded. Amazon's 60 s is bounded but, in a cron loop over orders, adds up | Add `timeout=(3.05, 30)` in Shopee's helper | likely |
+| P-42 | Med | `ce/addons/mail/models/mail_thread.py:3405` (`force_send=True, send_after_commit=True`); `ce/odoo/addons/base/models/ir_mail_server.py:45,500,502` | `smtplib.SMTP` / `SMTP_SSL` | `SMTP_TIMEOUT = 60` | mail: `message_notify` and `_notify_thread` send directly after commit when fewer than 50 recipients (`mail_notify_force_send`) | The 60 s timeout is per socket operation (connect, EHLO, DATA), so a slow server can exceed 60 s in total, inside the posting user's request. Not installed here | Set `mail.mail_notify_force_send` / `mail.force_send` off for high volume so mail goes through the queue cron; use an async relay | likely |
+| P-43 | Low | `ee/l10n_ec_edi_stock/models/stock_picking.py:499`; `ee/delivery_starshipit/models/delivery_carrier.py:299` (1 s); `ce/addons/l10n_my_edi/...:1152` (see P-19) | `sleep(1)` per record | n/a | cron | Deliberate rate-limit sleeps; bounded by the batch the cron processes. Fine unless the batch is unbounded | Cap the batch size or use a time budget | confirmed (starshipit), likely (ec) |
+
+Not listed as findings: call sites that set the timeout through `kwargs` (see 11.1), and no-timeout hits that are false positives or outside the web flow (see section 8). The 31 no-timeout sites are the upper bound; the rows above cover the ones I judged real.
+
+### 11.4 Customer addons
+
+Every customer addon was read at the cited lines. All timings are from source.
+
+| ID | Sev | Location | Observation | Suggested fix | Status |
+|---|---|---|---|---|---|
+| P-44 | High (by design) | `pos_elavon/models/elavon_request.py:124,153`; `pos_elavon/models/pos_payment_method.py:154-176` | `requests.post` for the token has `timeout=30` (:124). `request()` uses `DEFAULT_TIMEOUT = 120` (:18), chosen to be above the terminal's own 115 s. `elavon_send_payment` calls `post_message` **synchronously**, so a card sale holds a worker and its request cursor for up to 120 s. The 401 retry can repeat the token request and the call, so the theoretical worst case is 30 + 120 + 30 + 120 = 300 s, above `limit_time_real`. `get_token` also takes `SELECT ... FOR UPDATE` on the payment method row in its own cursor and keeps it during the 30 s token POST, so concurrent token refreshes on the same method queue behind it (this is deliberate: it stops duplicate token requests, which Elavon blocks by IP). **With `workers = 2`, two simultaneous card payments occupy every HTTP worker for up to 2 minutes.** The timeouts are set correctly. It is the design (synchronous terminal response) that blocks. The call is reached as a POS ORM method; the JS caller was not traced. | Raise `workers` (and the worker count per POS terminal) before go-live. Use a separate `/pos/...` worker pool or gevent for terminal calls. Keep the token lock, but release it before the HTTP call by writing a "refreshing" marker, or lower the token timeout to `(3.05, 10)`. Consider Elavon's asynchronous `responseChannelType` plus polling | confirmed (code), likely (caller path) |
+| P-45 | Med | `s3_filestore/models/ir_attachment.py:289-292` (`BotoConfig`), `2159-2175` (`_file_read`), `2283-2302` (`_file_write`), `2305-2355` (`_file_delete`) | Boto config is set: `connect_timeout` 10, `read_timeout` 60, `retries = {'max_attempts': 5, 'mode': 'standard'}`, all overridable by system parameters. Worst case on a hung endpoint is 5 x (10 + 60) = 350 s, above `limit_time_real`, so a worker is killed before boto gives up. `_file_read` makes **one S3 GET per call, with no local cache**, for any attachment whose data is read through `raw`/`datas` (report rendering, mail attachments, resize, export). Web downloads avoid it: `S3RedirectStream` redirects the browser to S3 or a presigned URL, and `generate_presigned_url` is local signing with no network call. `_file_write` runs `upload_fileobj` **inside the request transaction**: the attachment row is locked and a connection is held during the upload, and a rollback leaves an orphan object (the reconcile cron reports it). `_file_delete` is deferred correctly to `postcommit` (:2350), which opens a fresh cursor and runs after the commit, so it holds no lock but still adds its S3 latency to the end of the request. `_get_s3_bucket` caches the bucket per cursor, so it costs a session build per request, not per attachment. | Use a shorter request-path `Config` (`read_timeout` 20, `max_attempts` 3 gives 3 x 30 = 90 s). Keep the long values for the sync crons. Add a small per-request cache for repeated `_file_read` of the same key. Upload after commit for large files, or accept the orphan risk and keep the reconcile cron | confirmed |
+| P-46 | Med | `odoo_partner_scraper/models/odoo_partner_scrap_job.py:66,69,75,117-132,134-190` | `_http_get` uses `timeout=20` (:66) and 3 attempts with `sleep(2 ** (attempt + 1))` on 429/5xx (2, 4, 8 s; :69) and `sleep(2 ** attempt)` on network errors (1, 2, 4 s; :75). `_process_tick` does up to 5 list pages and 30 detail pages per tick, each followed by `sleep(delay)` (default 1 s; :166, :182). Normal tick: about 35 requests plus 35 s of sleep, roughly 1 to 2 minutes. **Worst case: 35 x (3 x 20 + 14 + 1) = about 2,600 s, above `limit_time_real_cron = 1800`.** The cron would be killed mid-tick. List pages commit after each page, but the detail loop writes `created_count`, `failed_count` and `pending_urls` and commits only at the end, so the job row stays locked for the whole detail phase (a UI write such as `action_cancel` on the job waits for it). With `max_cron_threads = 1` it also delays every other cron. **It runs only in a cron:** `_process_tick` is called once, from `_cron_process_queue` (:122); `action_start`, `action_scrape_now` and `action_resume` only create or flip the job and call `_trigger_cron()` (:93,:103); there is no thread and no route. It does not block a web worker. | Add a deadline (`time.monotonic()`, for example 600 s per tick) and stop the loop when it is reached. Commit after each detail page. Add jitter to the back-off. Honour `Retry-After`. Open a circuit breaker after 3 consecutive failures | confirmed |
+| P-47 | Low | `session_db/session_store.py:70-80,86,104` | One extra DB cursor per request (`sql_db.db_connect(dbname).cursor()`, autocommit) for the session `SELECT`, plus an `INSERT ... ON CONFLICT` at most once per 60 s. No external call. Pool use: workers x 2 = 4 of `db_maxconn = 8` today. If `workers` grows beyond 4 with the same `db_maxconn`, the pool can run out, because each request holds the ORM cursor and the session cursor together. | Keep `db_maxconn >= 2 x workers + cron threads + 2`; monitor `pg_stat_activity` | confirmed |
+| P-48 | OK | `chunk_upload`, `button_action_queue`, `command_palette_data_search`, `eg_building_materials` | No HTTP, SMTP, socket, subprocess, S3 or sleep calls (scan found none, and a grep for `requests`, `urllib`, `socket`, `subprocess`, `sleep`, `boto`, `smtplib` found only `employee_requests` field names in `eg_building_materials/models/seed_hr.py`). `chunk_upload` has 4 routes that touch the DB and filesystem only. `button_action_queue` already runs the slow action in a queue, which is the pattern recommended for P-34, P-39, P-40. | None | confirmed (grep and scan); the full code of these four was not re-read for this section |
+
+### 11.5 Suggested fixes (used above)
+
+* Always set `timeout=(connect, read)`, for example `(3.05, 10)`. A bare `timeout=30` applies to each phase and not to the total.
+* Move the call to a cron job or a queue (`queue_job` style, or the existing `button_action_queue`).
+* Commit or release locks before a slow call (for example write a "pending" marker, commit, call, then write the result).
+* Use a bounded retry with jitter, and honour `Retry-After`.
+* Add a circuit breaker so that a dead endpoint costs one timeout per minute, not one per request.
+* Use async mail sending (queue cron) for high volume.
+* For boto3: `Config(connect_timeout, read_timeout, retries={'max_attempts': n, 'mode': 'standard'})`, with a shorter config on the request path than in crons.
+* Upstream code stays unmodified. Fixes go in as overrides in a customer addon (`_inherit` plus a patched method) or as a report to Odoo support.
+
+### 11.6 Verification
+
+* Opened and read the code around P-27, P-28, P-29, P-30, P-31 (facebook), P-32 (facebook), P-34 (:228), P-35, P-37, P-38, P-39, P-43 (starshipit), P-44, P-45, P-46, P-47, and the helper functions behind them. That is 12 of the 17 upstream rows (7 of the 9 High rows: P-27, P-28, P-29, P-30, P-31, P-34, P-35), and every customer-addon hit. Rows marked *likely* (P-30 callers, P-31 non-facebook, P-33, P-36, P-40, P-41, P-42, P-43 ec) come from scan output and the matching source lines only.
+* Re-opened the cited `path:line` entries of the confirmed rows with `sed -n`: `elavon_request.py:18,124`, `ir_attachment.py:289-292,2159,2297,2350`, `website/controllers/main.py:848`, `web_unsplash/controllers/main.py:88,139` and `html_editor/controllers/main.py:526,532` all match.
+* Findings that I dropped after reading: `l10n_be_hr_payroll/models/utils.py` (paramiko `timeout=10`, `banner_timeout=5` are set), `auth_timeout/models/ir_http.py` (dict `.get`), `ksef_api_service.py:57` (timeout set with `setdefault`).
+* Not verified: caller chains for the *likely* rows, the POS JS path that calls `elavon_send_payment`, and real latencies. No runtime profiling was done.
+* No code changed, so no `cicdoo restart` was needed. `git status` and `git diff --stat` show only `docs/PERFORMANCE_REPORT.md` under `/opt/odoo/addons`.
