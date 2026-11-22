@@ -142,6 +142,7 @@ Upstream code under `/opt/odoo/ce` and `/opt/odoo/ee` must not be edited. Delive
 
 ## 10. Verification performed
 
-* Opened and read the code at P-01..P-09, P-12..P-15, P-17, P-20, P-23, `sequence_mixin.py`, `bus` and the customer addon sites. 20+ of these are shown to be real. One flagged site (`bus/controllers/main.py:19`) was a false positive and one (`project/controllers/portal.py:398`) is already correct.
-* The remaining table entries (P-18, P-19, P-21, P-22, P-24 to P-26) were confirmed only by reading the matching lines, not by running or timing them.
+* Opened and read the surrounding code for P-01, P-02, P-03, P-04, P-05, P-06, P-07, P-08, P-13, P-14, P-15, P-17, P-20, P-23, `sequence_mixin.py`, `bus/controllers/main.py`, `project/controllers/portal.py` and the customer addon sites. This is well over 10% of the High findings. One flagged site (`bus/controllers/main.py:19`) was a false positive, and `project/controllers/portal.py:398` is already correct.
+* The other entries (P-09, P-11, P-12, P-16, P-18, P-19, P-21, P-22, P-24 to P-26) were identified from the scan output and the matching source line only. They were not read in full or timed, so treat them as likely, not confirmed.
+* No customer addon changed, so no restart was needed.
 * `git status` shows changes only under `/opt/odoo/addons`.
