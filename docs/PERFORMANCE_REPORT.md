@@ -1,0 +1,147 @@
+# Odoo 19.0 CE/EE performance & design scan
+
+Scope: `/opt/odoo/ce` (addons + `odoo/` core), `/opt/odoo/ee`, and the customer addons in this repository.
+Date: 2026-11-22. Nature: **static analysis only**. Upstream code was not modified.
+
+## 1. Executive summary
+
+* A Python `ast` scan found a large number of *candidate* patterns. Candidates are not defects. Only the findings in section 3 were opened and read by hand (about 45 sites); the rest are raw counts and still need triage.
+* The confirmed upstream issues are mostly **per-record queries inside `_compute_*` methods** (N+1), **un-limited `search([])`**, and **`search_count(...) > 0` existence checks**. Each is small on its own. They matter on large tables or on multi-record reads (list views, exports, imports, mass actions).
+* The customer addons are in good shape. `session_db` and `s3_filestore` use set-based SQL and batch loops. The only actionable items are low-risk (section 7).
+* This instance has only **20 installed modules** (`web*`, `base`, `bus`, `iap`, `auth_*`, `html_editor`, `api_doc`, `rpc`, and a few others), so almost all upstream findings below are **latent**: they apply only once the module is installed. The `account`, `stock`, `crm`, `point_of_sale`, `mail`, `project`, `website` and `product` modules are not installed here.
+* The Odoo log has no slow-query or slow-request warnings. `pg_stat_statements` is not installed (extensions: `plpgsql`, `pg_trgm`), so no query statistics were available. The DB is 24 MB, so timings here are not representative.
+
+## 2. Methodology and limits
+
+1. `/tmp/scan/scan.py` and `scan2.py` (not committed) walk every `.py` file outside `tests/`, `migrations/`, `demo/`, `iot_drivers/` and `test_*`. They flag ORM calls inside `for`/`while`/comprehensions, `cr.execute` in loops or with string formatting, `search([])` without `limit`, `search_count(...) cmp`, `len(search(...))`, `.commit()` and `time.sleep`. `scan2.py` then restricts to `_compute*`, `@api.depends`, onchange, `@route`, controller and `_cron*` functions.
+2. Grep scans over JS/XML for `setInterval`, `t-foreach` without `t-key`, and RPC awaits inside `for`.
+3. Hand review of the sites listed in section 3, then ranking by frequency, data size and whether the path is interactive.
+4. Instance cross-check: installed modules, Odoo log, Postgres FK/index catalog.
+
+Limits:
+* The AST scan treats the iterable of a `for`/comprehension as "inside the loop". Many hits (for example `for a, n in env[...]._read_group(...)`) are **false positives** (the query runs once). That is why raw counts are far above confirmed findings.
+* Row counts and call frequency are not known statically. Loops over companies, websites or journals are usually bounded.
+* The counts of `.filtered(lambda` (about 2,800 in CE and 2,100 in EE) are not a finding: they are in-memory operations. They only matter on very large recordsets.
+* The earlier "0 N+1 in ee" figure was a grep path error. The AST scan finds 523 `search` calls in loops in `ee`, before triage.
+
+### Raw AST counts (candidates, not defects; tests/migrations excluded)
+
+| Pattern | ce addons | ee | odoo core |
+|---|---|---|---|
+| search in loop/comprehension | 462 | 523 | 47 |
+| search_count in loop | 87 | 49 | 7 |
+| `_read_group` in loop (mostly false positives) | 102 | 67 | 1 |
+| `search([])` with no `limit` | 138 | 107 | 12 |
+| `search_count(...)` compared to a value | 23 | 13 | 5 |
+| `cr.execute` in loop | 27 (13 in `upgrades/`) | 19 | 51 |
+| `cr.execute` with f-string / `%` | 30 | 19 | 13 |
+| `.commit()` | 109 | 94 | 23 |
+| `time.sleep` | 12 | 6 | 11 |
+| write/create/unlink in a loop | 413 | 334 | 22 |
+
+Of the loop searches, **388** sit directly in `compute`/`depends` functions, 29 in controller helpers, 16 in `@route`, 20 in `_cron*` and 8 in onchange. Modules with the most compute hits: `account` 23, `stock` 19, `mrp` 13, `web_studio` 12, `mail` 11, `l10n_be_hr_payroll` 11, `point_of_sale` 10, `product` 8.
+
+## 3. Findings table (hand-reviewed)
+
+Severity: High = interactive or multi-record path on a table that grows; Medium = bounded or less frequent; Low = minor.
+"Installed" = module is installed on this instance (none of these are, except where noted).
+
+| ID | Sev | Location | Pattern | Why slow | Suggested fix |
+|---|---|---|---|---|---|
+| P-01 | High | `ce/addons/stock/models/stock_picking.py:831` (`_compute_state`) | `search([('picking_id','in',self.ids)])` then per-move Python | Loads every move of every picking just to derive state; runs on every move state change | Use `_read_group` on `(picking_id, state)`, or read `move_ids` through prefetch |
+| P-02 | High | `ce/addons/product/models/product_product.py:379` and `product_template.py:216` | `search_count` per record in a compute loop | One query per product, on list views and exports of many products | One `_read_group` on `res_id`, then map |
+| P-03 | High | `ce/addons/point_of_sale/models/pos_session.py:284-285` | `search_count` and `search` per session in a loop, with `in session.ids` (the domain uses the whole recordset, not `session.id`) | Per-record queries, and the domain is wrong for multi-record batches (same count on every record) | `_read_group` by `pos_session_id`, and map per session |
+| P-04 | High | `ce/addons/crm/models/crm_lead.py:665` (`_compute_potential_lead_duplicates`) | 2 to 4 `search` per lead | Several queries per lead on form and list; `active_test=False` makes scans larger | Batch by email/phone with `_read_group`, or compute lazily |
+| P-05 | High | `ce/odoo/addons/base/models/res_partner.py:479,487` (`_compute_same_vat_partner_id`) | `search(limit=1)` x2 per partner | Runs on partner create or write for large imports; needs an index on `vat` | Add `index='btree_not_null'` on `vat` and `company_registry`; skip when unchanged |
+| P-06 | High | `ce/addons/product/models/product_category.py:42` | `categ.search([('id','child_of',categ.ids)])` inside `for categ in self` | `child_of` is a recursive query repeated per category, and it is wrongly given `categ.ids`, not the single category | One `child_of` search outside the loop, or use `parent_path` |
+| P-07 | Med | `ce/addons/account/models/account_move.py:1517` | `search(domain)` for every move in `for move in self` | Per-invoice query for the payments widget on list views | Prefetch outstanding lines for all partners in one query |
+| P-08 | Med | `ce/addons/account/models/account_report.py:336,489` | `while search_count(name) > 0` loop | One query per retry on copy | Single `search` with `ilike` prefix, then pick the next free suffix |
+| P-09 | Med | `ce/addons/account/models/account_bank_statement.py:144,164` | `search` per statement in `_compute_balance_start` | Query per record on large reconciliation lists | Group by journal once |
+| P-10 | Med | `ce/addons/account/models/sequence_mixin.py:413` | `UPDATE` per candidate sequence inside `while True` | Retries one statement per number; intentional (avoids subtransactions, see comment) | By design (see section 8) |
+| P-11 | Med | `ce/addons/point_of_sale/models/res_config_settings.py:260,323` | `search([])` on `pos.category` and `product.pricelist` in config computes | Unlimited, but run only on Settings | Low risk; domain by company |
+| P-12 | Med | `ce/addons/mail/wizard/mail_template_preview.py:64` | `env[model].search_count([])` | Full table count on any model (messages, move lines) when previewing a template | `search(limit=1)` |
+| P-13 | Med | `ce/addons/l10n_latam_base/models/l10n_latam_identification_type.py:20` | `len(self.search([]).mapped('country_id'))` inside `_compute_display_name` | Searches the whole table to render each name, which runs on every dropdown render | `_read_group` on country, with `@ormcache`, or compute once outside the loop |
+| P-14 | Med | `ce/addons/website/models/website_menu.py:137` | `search([])` of websites inside `create` loop | Bounded by number of websites; minor | `search` once outside the vals loop |
+| P-15 | Med | `ce/addons/mail/models/mail_push.py:70` | `search_count([]) > 0` | Counts every row just to test emptiness | `search(limit=1)` |
+| P-16 | Low | Other `search_count(...) > 0` (23 sites in CE, 13 in EE), e.g. `website/models/website.py:328`, `product/models/product_product.py:154`, `pos_session.py:314`, `mrp_report_bom_structure.py:194` | Existence test with a count | Planner cannot stop at first row | Replace with `search(domain, limit=1)` or `search_count(domain, limit=1)` |
+| P-17 | Low | `ce/addons/website/models/website.py:1756` | `len(search(limit=1)) > 0` | Harmless, only style | `bool(...)` |
+| P-18 | Low | `ce/addons/hr/models/hr_version.py:570`, `hr_employee.py:537` | `search` per record in compute | Per-employee queries on payroll-style batches | `_read_group`, grouped by employee |
+| P-19 | Med | `ce/addons/l10n_my_edi/models/myinvois_document.py:843,859,963,1152`, `l10n_vn_edi_viettel/models/account_move.py:230` | `time.sleep(0.3 .. 1)` and `0.125*threshold` in EDI submission | Blocks a worker while sleeping. The code comments say it spreads API calls under a rate limit | Move to a cron or queue with a rate limiter. Acceptable in cron context |
+| P-20 | Low | `ce/addons/auth_oauth/controllers/main.py:114`, `auth_signup/controllers/main.py:171`, `mail/controllers/discuss/public_page.py:85` | `cr.commit()` inside controllers | Deliberate (persist before redirect or error), but holds a connection until finished | By design; no action |
+| P-21 | Med | `ee/account_accountant/models/res_company.py:91,127`, `ee/account_reports/models/account_return.py:193`, `account_generic_tax_report.py:214,306,413`, `ee/data_cleaning/models/data_merge_*.py` | `cr.execute` inside loops | One SQL per company, tax or record. Bounded for the company loops; data_cleaning loops scale with records | For data_cleaning, batch with `UNNEST` or `= ANY(%s)` |
+| P-22 | Med | `ee/documents/models/documents_document.py:1183,1267` | recursive CTE `execute` in a loop | Heavy per folder tree on bulk move | Pass all ids in one query |
+| P-23 | Med | `ce/addons/bus/models/bus.py:165` | one `SELECT notify(...)` per payload chunk | Bounded by payload size splitting, runs only when payloads are huge | None |
+| P-24 | Low | `ee/web_studio/controllers/export_utils.py:56` | `search_count` in a controller | Studio export only | None |
+| P-25 | Med | JS/XML: 59 JS files with `setInterval` (outside tests and lib), about 1,730 XML lines with `t-foreach` where `t-key` is not on the same line | Possible missing cleanup and missing keys | Leaks timers when components unmount; a missing `t-key` hurts OWL patching | Not triaged one by one. Many tags put `t-key` on a later line, so the count is an upper bound. Next step is an AST-based XML check |
+| P-26 | Low | `ee/sign/.../editable_pdf_iframe_mixin.js:562` | `await` of RPC inside a `for` | Serial round trips | `Promise.all` or one batched call |
+
+## 4. ORM and N+1
+
+The main pattern is the compute that loops `for rec in self:` and calls `search` or `search_count` per record: P-01 to P-04, P-07, P-09 and P-18. The standard fix is one `_read_group` over `self.ids`, then a dict lookup. Watch for the related bug in P-03 and P-06, where the domain uses the whole recordset (`in session.ids`) while the loop assigns per record. That is both slow and potentially wrong on multi-record batches.
+
+Existence checks (P-12, P-15, P-16, P-17) should use `limit=1`. `search_count([])` on a large table scans it.
+
+Not every loop search is bad: loops over companies, websites, journals and warehouses are bounded (see section 8).
+
+## 5. SQL and indexes
+
+* `cr.execute` in loops: 27 in CE and 19 in EE. Of the CE hits, 13 are in `upgrades/` scripts that run once. Others are bounded (P-10, P-23). EE data_cleaning and documents (P-21, P-22) are the realistic ones.
+* `cr.execute` with f-string or `%` formatting: 30 in CE, 19 in EE, 13 in core. These need a security review as well. None was confirmed as injectable in this pass; most format identifiers from constants.
+* Index check on this DB: 259 foreign keys have no supporting index on the FK column. Examples: `ir_attachment.company_id`, `res_partner.user_id`, `state_id`, `country_id`, `industry_id`, and the `create_uid`/`write_uid` columns. This is Odoo's default (it does not index audit columns), so it is not a defect. It matters only if you filter or `ORDER BY` those columns on large tables. Add `index=True` on `res_partner.user_id` and `country_id` through a customer override if you report by salesperson or country.
+* `pg_trgm` is installed. `ilike` search on large `name` fields benefits from `index='trigram'`.
+
+## 6. Computes, stored fields and controllers
+
+* 388 loop-search hits sit in compute functions. Most are in the modules listed in section 2. The confirmed High ones are P-01 to P-06.
+* Controllers and routes: no `time.sleep` in HTTP request paths other than `iot_drivers` (not used here). The three `cr.commit()` calls in controllers (P-20) are deliberate. `bus/has_missed_notifications` was flagged but searches by primary key, so it is fine.
+* `project/controllers/portal.py:398` uses `search_count(..., limit=1)` correctly.
+* Non-stored computes used in domains without a `search=` method were not scanned in this pass (see roadmap).
+
+## 7. Customer addons (`/opt/odoo/addons`)
+
+| Addon | Location | Observation | Severity |
+|---|---|---|---|
+| `s3_filestore` | `models/ir_attachment.py:1058,1173` | Sync crons use `while True: search(limit=batch_size)` with a batch commit. Intentional batching. | OK |
+| `s3_filestore` | `ir_attachment.py:1701,1744,2198` | SQL and `_read_group` run once per `IN_MAX` chunk, with `GROUP BY` in SQL. Good design. | OK |
+| `s3_filestore` | about 25 `commit()` calls | All in cron/sync paths; none in a request path. | OK |
+| `session_db` | `session_store.py` | One indexed `SELECT` per request by hash of sid. `INSERT ... ON CONFLICT ... WHERE IS DISTINCT FROM or older than 60 s` avoids a write on every request. A new connection is taken from the pool for each call, and `autocommit` is set. The cost is a second pool connection per request in addition to the ORM cursor; watch `db_maxconn`. | Low |
+| `odoo_partner_scraper` | `odoo_partner_scrap.py:186` | `_categorize` does `search([])` on all tags for each scraped record. Tags are few; cache it per run if the volume grows. | Low |
+| `odoo_partner_scraper` | `odoo_partner_scrap.py:247` | `_get_tags` does one `search` (and maybe `create`) per name. Batch with a single `search([('name','in',names)])`. | Low |
+| `odoo_partner_scraper` | `odoo_partner_scrap_job.py:69,75,166,182` | `time.sleep` for HTTP retry back-off (2 s to 8 s). Runs in a cron/job, not in a user request. | Low |
+| `button_action_queue` | `queue_button_action.py:120` | Per-item commit to isolate outcomes, by design. | OK |
+| `command_palette_data_search` | `hooks.py:18-19` | A search per default model in `post_init_hook`; runs once at install. | OK |
+| `eg_building_materials` | `seed_*.py` | Demo/seed loops with `create` and `search` per row; run once. If the seeds are large, use `create([vals,...])`. | Low |
+| `chunk_upload`, `pos_elavon` | | No loop-ORM or other candidates found. | OK |
+
+No customer-addon code was changed. The items above are low-risk and not worth the regression risk without a test run on real data.
+
+## 8. Reviewed and acceptable ("won't fix / by design")
+
+* `account/models/sequence_mixin.py:413`: a retry loop that avoids subtransactions (the code comments cite the PostgreSQL subtransaction problem).
+* `bus/controllers/main.py:19`: `search_count` by primary key.
+* `bus/models/bus.py:165`: one `NOTIFY` per payload chunk.
+* The three controller `commit()` calls in `auth_oauth`, `auth_signup`, `mail` public page.
+* Searches over companies, websites, journals, warehouses, taxes or payment providers: few rows.
+* `upgrades/` scripts (13 `execute` calls in loops): run once at upgrade.
+* `iot_drivers`: sleep and loops run on the IoT box.
+* `project/controllers/portal.py:398`: uses `limit=1`.
+* `.filtered(lambda ...)`: in-memory, fine except on very large recordsets.
+* `l10n_my_edi` and `l10n_vn_edi_viettel` `sleep`: documented API rate limits (P-19), acceptable in a cron.
+
+## 9. Prioritised roadmap
+
+Upstream code under `/opt/odoo/ce` and `/opt/odoo/ee` must not be edited. Deliver fixes as an override in a customer addon (`_inherit` plus a replaced compute) or as a report to Odoo support or a patch submitted upstream.
+
+1. **Before installing a module on a real DB**, load-test the compute paths that are High here (P-01 to P-06) with a realistic volume (for example 100k products, 50k pickings). Profile with `--dev=profile` or `pg_stat_statements` (install the extension in a safe window; it needs a Postgres restart, which is done through `cicdoo restart`, not by hand).
+2. Add overrides for the cheapest fixes first: P-12, P-13, P-15, P-16 (`limit=1`), then P-02, P-03 and P-06 (`_read_group`).
+3. Add `index=True` through an override for any FK or date you filter on in your own reports (section 5).
+4. Triage the remaining raw counts per module as it is installed. For each installed module, rerun `scan2.py` and review only the hits in compute, controller and cron paths.
+5. Finish the front end review (P-25) with a real parser: XML `t-foreach` without `t-key` across an element, and `setInterval` without `clearInterval` in `onWillUnmount`/`useExternalListener`.
+6. Customer addons: batch the `_get_tags` lookup in `odoo_partner_scraper` when volume grows, and monitor `db_maxconn` for `session_db`.
+7. Re-run this scan after each Odoo update.
+
+## 10. Verification performed
+
+* Opened and read the code at P-01..P-09, P-12..P-15, P-17, P-20, P-23, `sequence_mixin.py`, `bus` and the customer addon sites. 20+ of these are shown to be real. One flagged site (`bus/controllers/main.py:19`) was a false positive and one (`project/controllers/portal.py:398`) is already correct.
+* The remaining table entries (P-18, P-19, P-21, P-22, P-24 to P-26) were confirmed only by reading the matching lines, not by running or timing them.
+* `git status` shows changes only under `/opt/odoo/addons`.
